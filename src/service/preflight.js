@@ -10,7 +10,7 @@
 // installations and tests can be picked up. It is a PATH-style list, so it MUST be split on
 // the platform's `path.delimiter` (':' on POSIX, ';' on Windows) — NOT a hardcoded ':'. On
 // Windows a single absolute path already contains a colon ("C:\Users\..."), so splitting on
-// ':' would shred each entry into garbage. (Cross-platform mandate — see CLAUDE.md.)
+// ':' would shred each entry into garbage. (Cross-platform mandate: macOS, Linux and Windows.)
 
 import { existsSync, readdirSync } from "node:fs";
 import { join, delimiter } from "node:path";

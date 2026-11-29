@@ -20,7 +20,7 @@
 //      a failing spec) is deterministic — replaying it is never useful — so the command loop acks
 //      it instead of retrying into a dead letter (F-RECON-014), and crew/studio render the code.
 //
-// Cross-platform (CLAUDE.md mandate): the CLI is spawned via process.execPath (no shell), paths
+// Cross-platform (macOS, Linux and Windows): the CLI is spawned via process.execPath (no shell), paths
 // come from Playwright's own output, and the marker check is a plain fs lookup.
 
 import { existsSync } from "node:fs";
