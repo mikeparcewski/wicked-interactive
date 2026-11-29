@@ -1,7 +1,7 @@
 // preflight.test.js — ADR-0016 install gate. Detection scans WI_PLUGIN_PATHS first, so
 // we point it at a temp dir we can populate.
 //
-// CROSS-PLATFORM (CLAUDE.md mandate): home is redirected via BOTH process.env.HOME and
+// CROSS-PLATFORM (macOS, Linux and Windows): home is redirected via BOTH process.env.HOME and
 // process.env.USERPROFILE because os.homedir() ignores HOME on Windows (it reads USERPROFILE
 // there). Setting only HOME made these tests pass on ubuntu/macOS but fail on windows-latest
 // (v0.5.29 release). The code resolves home from HOME||USERPROFILE so the seam works on every OS.
@@ -114,7 +114,7 @@ test("multi-server exposes GET /api/preflight", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// Cross-platform path regressions (CLAUDE.md mandate). These pin the v0.5.29
+// Cross-platform path regressions. These pin the v0.5.29
 // windows-latest failures so they cannot silently come back on POSIX either.
 // ---------------------------------------------------------------------------
 
