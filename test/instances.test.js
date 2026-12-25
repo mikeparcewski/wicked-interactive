@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerInstance, deregisterInstance, listInstances } from "../src/service/instances.mjs";
@@ -46,6 +46,28 @@ test("a folder that cannot be made is a false, never a throw (the server still s
     assert.equal(registerInstance("/work/proj-a/docs", { pid: 111 }, join(base, "instances")), false);
     assert.equal(deregisterInstance("/work/proj-a/docs", join(base, "instances")), false);
     assert.deepEqual(listInstances({ dir: join(base, "instances") }), []);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test("a bridge from before the folder is listed while it runs, and its file is never written", () => {
+  const base = mkdtempSync(join(tmpdir(), "wi-inst-"));
+  const dir = join(base, "instances");
+  const old = JSON.stringify({
+    "/work/old/docs": { root: "/work/old/docs", name: "docs", port: 4400, pid: 111 },
+    "/work/gone/docs": { root: "/work/gone/docs", name: "docs", port: 4401, pid: 222 },
+    "/work/both/docs": { root: "/work/both/docs", name: "docs", port: 4402, pid: 111 },
+  });
+  const isAlive = (pid) => pid !== 222;
+  try {
+    writeFileSync(join(base, "instances.json"), old);
+    assert.equal(listInstances({ dir, isAlive }).length, 2, "listed before any new bridge has registered");
+    registerInstance("/work/both/docs", { port: 4500, pid: 333 }, dir); // this one restarted on the new version
+    const live = Object.fromEntries(listInstances({ dir, isAlive }).map((i) => [i.root, i.port]));
+    assert.deepEqual(live, { "/work/both/docs": 4500, "/work/old/docs": 4400 });
+    deregisterInstance("/work/both/docs", dir);
+    assert.equal(readFileSync(join(base, "instances.json"), "utf8"), old);
+    writeFileSync(join(base, "instances.json"), '{"/work/old');
+    assert.deepEqual(listInstances({ dir }), [], "a half-written old file is no error");
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 

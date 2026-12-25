@@ -6,7 +6,7 @@
 // could drop the other's entry.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
-import { join, basename } from "node:path";
+import { join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
 
 export const REGISTRY = join(homedir(), ".wicked-interactive", "instances");
@@ -31,14 +31,24 @@ export function deregisterInstance(root, dir = REGISTRY) {
   catch { return false; } // already gone
 }
 
+const isEntry = (e) => e !== null && typeof e === "object" && typeof e.root === "string";
+
+/** The entries bridges up to 0.17.0 keep in the one shared `instances.json` beside the folder. Read
+ *  only: during an upgrade they still run, and they alone write that file. */
+function sharedFileEntries(dir) {
+  try { return Object.values(JSON.parse(readFileSync(join(dirname(dir), "instances.json"), "utf8")) ?? {}).filter(isEntry); }
+  catch { return []; } // no older bridge ran here, or one is writing it now
+}
+
 /** All registered instances as an array. `isAlive` filters dead pids (default: no filter). */
 export function listInstances({ dir = REGISTRY, isAlive } = {}) {
-  let names;
-  try { names = readdirSync(dir).filter((n) => n.endsWith(".json")); }
-  catch { return []; } // nothing registered yet
-  const all = names.flatMap((n) => {
-    try { const e = JSON.parse(readFileSync(join(dir, n), "utf8")); return e && typeof e === "object" ? [e] : []; }
+  let names = [];
+  try { names = readdirSync(dir).filter((n) => n.endsWith(".json")); } catch { /* nothing registered yet */ }
+  const own = names.flatMap((n) => {
+    try { return [JSON.parse(readFileSync(join(dir, n), "utf8"))].filter(isEntry); }
     catch { return []; } // removed since the listing, or unreadable: the others still count
   });
+  const roots = new Set(own.map((i) => i.root)); // a root's own file is the newer word on it
+  const all = [...own, ...sharedFileEntries(dir).filter((i) => !roots.has(i.root))];
   return isAlive ? all.filter((i) => isAlive(i.pid)) : all;
 }
