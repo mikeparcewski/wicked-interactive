@@ -4,6 +4,9 @@ All notable changes to `wicked-interactive`. Versions follow [SemVer](https://se
 
 ## [Unreleased]
 
+### Fixed
+- Replies to a submitted edit now carry its `correlation_id`, including when the document has moved on (`head_moved`), so a client can match each reply to its edit. `feedback_receipt: true` in a reply, and in `GET /api/versions`, says this is supported. It does not mean the edit was saved, so a client still needs a timeout.
+
 ## [0.17.0] — 2026-11-25
 
 ### Added

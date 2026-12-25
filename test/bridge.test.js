@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 process.env.WICKED_BUS_DATA_DIR = mkdtempSync(join(tmpdir(), "wi-bus-bridge-"));
-const { createMultiServer } = await import("../src/service/server.js");
+const { createMultiServer, createServer } = await import("../src/service/server.js");
 const { emitEvent } = await import("../src/service/bus-client.js");
 const { PRODUCERS } = await import("../src/service/events.js");
 
@@ -103,22 +103,51 @@ test("POST /api/docs emits wicked.interactive.doc.created onto the SSE bridge", 
 
 test("UI feedback.submitted → service applies it → version.created + feedback.processed fan back", async () => {
   await createDoc("beta");
+  const before = await fetch(`${base}/d/beta/api/versions`).then((response) => response.json());
+  assert.equal(before.feedback_receipt, true);
+  assert.equal(before.head, 0);
   const bridge = await openBridge();
   try {
     const r = await jpost("/api/events", {
       event_type: "wicked.interactive.feedback.submitted",
-      payload: { document_id: "beta", items: [{ selector: "slide-0-heading-1", type: "content-edit", before: "Q2 Results", value: "Q3 Results" }] },
+      payload: { document_id: "beta", expect_head: 0, items: [{ selector: "slide-0-heading-1", type: "content-edit", before: "Q2 Results", value: "Q3 Results" }] },
     });
     assert.equal(r.status, 200);
+    const saved = await r.json();
+    assert.equal(saved.feedback_receipt, true);
+    assert.ok(saved.correlation_id);
     const vc = await bridge.waitFor(isType("wicked.interactive.version.created", "beta"));
     assert.equal(vc.data.payload.kind, "deterministic");
     assert.equal(vc.data.payload.version, 1);
     const fp = await bridge.waitFor(isType("wicked.interactive.feedback.processed", "beta"));
+    assert.equal(fp.data.correlation_id, saved.correlation_id);
     assert.equal(fp.data.payload.awaiting_structural, 0);
+    const stale = await jpost("/api/events", {
+      event_type: "wicked.interactive.feedback.submitted",
+      payload: { document_id: "beta", expect_head: 0, items: [{ selector: "slide-0-heading-1", type: "content-edit", value: "Other edit" }] },
+    }).then((response) => response.json());
+    assert.equal(stale.feedback_receipt, true);
+    assert.notEqual(stale.correlation_id, saved.correlation_id);
+    const conflict = await bridge.waitFor((f) => isType("wicked.interactive.status.posted", "beta")(f) && f.data.payload.code === "head_moved");
+    assert.equal(conflict.data.correlation_id, stale.correlation_id);
+    assert.equal(conflict.data.payload.head, 1);
+    const manifest = await fetch(`${base}/d/beta/api/versions`).then((response) => response.json());
+    assert.equal(manifest.head, 1);
     // The version really landed on disk with the edit applied.
     const html = await (await fetch(`${base}/d/beta/doc`)).text();
     assert.match(html, /Q3 Results/);
   } finally { bridge.close(); }
+});
+
+test("a document without the event bridge does not advertise feedback receipts", async () => {
+  await createDoc("standalone-doc");
+  const single = createServer({ dir: join(root, "standalone-doc"), recorder });
+  const port = await single.start(0);
+  try {
+    const manifest = await fetch(`http://localhost:${port}/api/versions`).then((response) => response.json());
+    assert.equal(manifest.head, 0);
+    assert.equal(manifest.feedback_receipt, undefined);
+  } finally { await single.stop(); }
 });
 
 test("structural loop: feedback.processed carries fragments → scripted agent emits edit.completed → new version", async () => {
