@@ -148,11 +148,14 @@ test("Wicked Labs requires its local overlay renderer and leaves a prior cut int
   const before = readFileSync(join(dir, "versions.json"));
   const files = readdirSync(join(dir, "recordings")).sort();
   const themed = { ...saved, style: validateStyle({ theme: { palette: "wicked-labs" } }, "Tour", saved.style) };
+  let launches = 0;
   await assert.rejects(renderCut(dir, themed, {
     runner: fake.runner,
     fetchSkin: () => assert.fail("an explicit preset never needs crew"),
-    importPlaywright: async () => ({ chromium: { launch: async () => { throw new Error("no browser"); } } }),
+    ensureBrowser: async () => ({ ok: true }), // Reach the simulated launch failure without installing Chromium.
+    importPlaywright: async () => ({ chromium: { launch: async () => { launches += 1; throw new Error("no browser"); } } }),
   }), (e) => e.payload?.error === "video_skin_unavailable" && /Chromium/.test(e.payload.hint));
+  assert.equal(launches, 1);
   assert.deepEqual(loadCut(dir), saved);
   assert.deepEqual(readFileSync(join(dir, "versions.json")), before);
   assert.deepEqual(readdirSync(join(dir, "recordings")).sort(), files);
