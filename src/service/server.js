@@ -770,7 +770,9 @@ v.addEventListener('ended',()=>btn.classList.remove('gone'));
     const p = event.payload || {};
     const ctx = { emit, documentId, dir };
     switch (event.event_type) {
-      case "wicked.interactive.feedback.submitted": return enqueue(() => materializeFeedback(dir, p, ctx));
+      case "wicked.interactive.feedback.submitted": return enqueue(() => materializeFeedback(dir, p, {
+        ...ctx, emit: (type, payload) => emit(type, payload, event.correlation_id),
+      }));
       case "wicked.interactive.edit.completed":     return enqueue(() => materializeEdit(dir, p, ctx));
       case "wicked.interactive.draft.completed":    return enqueue(() => materializeDraft(dir, p, ctx));
       case "wicked.interactive.demo.requested":     return enqueue(() => materializeDemo(dir, p, { ...ctx, recorder: { autoInstall: recorder.autoInstall, status: recorderStatus, ...(recorder.install ? { install: (o) => recorder.install(o) } : {}), onState: onDemoState } }));
@@ -965,12 +967,12 @@ export function createMultiServer({ root, frontendDir, standalone = standaloneDe
     // project_id is dropped — bound docs get the breadcrumb's id (applied after the spread so it
     // cannot be overridden), unbound docs carry none. Anything else would let one emit site
     // forge attribution into another project's activity feed.
-    return (type, payload) => {
+    return (type, payload, correlationId) => {
       const projectId = projectIdFor(docDir(documentId));
       const enriched = { document_id: documentId, ...payload };
       delete enriched.project_id;
       if (projectId) enriched.project_id = projectId;
-      return emitEvent(type, enriched, { producer: PRODUCERS.SERVICE });
+      return emitEvent(type, enriched, { producer: PRODUCERS.SERVICE, correlationId });
     };
   }
 
@@ -1408,7 +1410,10 @@ export function createMultiServer({ root, frontendDir, standalone = standaloneDe
       if (projectId) enriched.project_id = projectId;
       if (reviewVersion !== undefined) enriched.version = reviewVersion;
       const { event_id } = await emitEvent(type, enriched, { producer: PRODUCERS.UI, correlationId, sessionId: SESSION_ID });
-      res.json({ ok: true, event_id, correlation_id: correlationId });
+      res.json({
+        ok: true, event_id, correlation_id: correlationId,
+        ...(type === "wicked.interactive.feedback.submitted" ? { feedback_receipt: true } : {}),
+      });
     } catch (e) {
       res.status(400).json({ error: e.message });
     }

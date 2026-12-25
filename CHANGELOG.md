@@ -4,6 +4,9 @@ All notable changes to `wicked-interactive`. Versions follow [SemVer](https://se
 
 ## [Unreleased]
 
+### Fixed
+- Feedback responses now carry the event ID of the submitted edit, through both a successful edit and a stale-version (head_moved) response, so a client can match each result to the edit it sent.
+
 ## [0.17.0] — 2026-11-25
 
 ### Added
