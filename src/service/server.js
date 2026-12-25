@@ -43,7 +43,7 @@ const THEME_SOURCE_TYPES = {
   "image/webp": { ext: "webp", format: "image", magic: (b) => b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP" },
 };
 import { deckFit } from "./deck-fit.js";
-import { effectiveTheme, fetchSkin } from "./video-skin.js";
+import { effectiveTheme, skinFor } from "./video-skin.js";
 import { exportHtml, exportPdf, listExports, emptyReceipt, ExportNotOfflineError } from "./export.js";
 import { exportPptx } from "./pptx.js";
 import { preflightWithCrew } from "./preflight.js";
@@ -193,7 +193,7 @@ export function createServer({ dir, documentId = "doc", emit = () => {}, feedbac
       // Read with the cut, before any await: a recut that lands meanwhile never pairs this cut with a newer head.
       const manifest = loadManifest(dir);
       const style = validateStyle({}, "Demo", cut.style);
-      const skin = style.theme.palette === "custom" ? null : await (demoCut.fetchSkin ?? fetchSkin)();
+      const skin = await skinFor(style.theme, demoCut);
       const start = new Map(timeline({ ...cut, style }).map((c) => [c.id, c]));
       const chapters = cut.chapters.map((c) => ({ ...c, startSec: start.get(c.id).at, durationSec: start.get(c.id).end - start.get(c.id).at }));
       const render = manifest.versions.find((v) => v.version === cut.version)?.render ?? null;

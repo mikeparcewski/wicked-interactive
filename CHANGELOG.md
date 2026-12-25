@@ -4,6 +4,9 @@ All notable changes to `wicked-interactive`. Versions follow [SemVer](https://se
 
 ## [Unreleased]
 
+### Added
+- Demo videos keep the recorded stage and import dimensions, and there is a new Wicked Labs presentation style that uses the shipped artwork and fonts. Missing browser prerequisites are now reported, and media is rechecked after a fresh import and export.
+
 ### Fixed
 - PDF export now renders with a disposable browser profile that is removed afterwards, so a running browser can no longer swallow the print request, and it avoids first-run and keychain prompts.
 

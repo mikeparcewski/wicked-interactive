@@ -11,6 +11,21 @@ export const NEUTRAL_PALETTE = Object.freeze({
   accent: "#b8bec9", font: "system-ui", scheme: "dark",
 });
 
+export const LABS_SKIN = Object.freeze({
+  source: "preset", theme: "wicked-labs",
+  palette: Object.freeze({
+    canvas: "#141414", surface: "#202020", ink: "#ededea", ink2: "#cfcfca", muted: "#a9a9a3", line: "#484846",
+    accent: "#ffda19", font: "Wicked Sans", scheme: "dark",
+  }),
+});
+
+/** A preset is local and stable. Only the automatic option follows Crew on later renders. */
+export function skinFor(theme, opts = {}) {
+  if (theme.palette === "wicked-labs") return LABS_SKIN;
+  if (theme.palette === "custom") return null;
+  return opts.skin ?? (opts.fetchSkin ?? fetchSkin)();
+}
+
 const HEX = /^#[0-9a-f]{6}$/i;
 const KEYS = ["canvas", "surface", "ink", "ink2", "muted", "line", "accent"];
 
@@ -47,6 +62,6 @@ export async function fetchSkin({ env = process.env, fetchImpl = globalThis.fetc
 /** The colours a render uses: the skin's when the style follows it (`palette: "skin"`, the default), else the style's own. */
 export function effectiveTheme(theme, skin) {
   if (theme.palette === "custom") return theme;
-  const p = skin?.palette ?? NEUTRAL_PALETTE;
+  const p = theme.palette === "wicked-labs" ? LABS_SKIN.palette : skin?.palette ?? NEUTRAL_PALETTE;
   return { ...theme, background: p.canvas, foreground: p.ink, accent: p.accent, font: p.font };
 }

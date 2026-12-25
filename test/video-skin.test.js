@@ -3,13 +3,15 @@
 // carries the skin's canvas.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { initWorkspace } from "../src/service/workspace.js";
 import { createServer } from "../src/service/server.js";
-import { defaultStyle, renderCut, validateStyle, loadCut } from "../src/service/demo-cut.js";
+import { labsFrames } from "../src/service/video-labs.js";
+import { recorderBrowserStatus } from "../src/service/recorder-preflight.js";
+import { defaultStyle, renderCut, validateStyle, loadCut, captionEvents, timeline, ffmpegRunner } from "../src/service/demo-cut.js";
 import { findFfmpeg } from "../src/service/demo.js";
 import { checkedPalette, effectiveTheme, fetchSkin, NEUTRAL_PALETTE } from "../src/service/video-skin.js";
 
@@ -121,4 +123,135 @@ test("real ffmpeg: a light and a dark skin give title cards in their own canvas 
     const out = process.env.WI_SKIN_FRAMES;
     if (out) spawnSync(ffmpeg, ["-y", "-v", "error", "-ss", "1.2", "-i", join(dir, "recordings", `_v${version}.mp4`), "-frames:v", "1", join(out, `skin-${palette.scheme}-title.png`)]);
   }
+});
+
+test("Wicked Labs is an explicit preset and saved colors remain editable", () => {
+  const base = validateStyle({ theme: { palette: "wicked-labs" } });
+  assert.equal(base.theme.palette, "wicked-labs");
+  assert.equal(validateStyle({ theme: { titleCard: { title: "Cedar" } } }, "Tour", base).theme.palette, "wicked-labs");
+  const colors = effectiveTheme(base.theme, skinOf(LIGHT));
+  assert.deepEqual([colors.background, colors.foreground, colors.accent, colors.font], ["#141414", "#ededea", "#ffda19", "Wicked Sans"]);
+  const edited = validateStyle({ theme: { background: "#aabbcc" } }, "Tour", base);
+  assert.equal(edited.theme.palette, "custom");
+  assert.equal(effectiveTheme(edited.theme, skinOf(DARK)).background, "#aabbcc");
+  assert.equal(validateStyle({ theme: { palette: "skin" } }, "Tour", base).theme.palette, "skin");
+  for (const palette of ["Wicked Labs", "wicked-labs.css", null, 42]) {
+    assert.throws(() => validateStyle({ theme: { palette } }), (e) => e.payload.field === "style.theme.palette");
+  }
+});
+
+test("Wicked Labs requires its local overlay renderer and leaves a prior cut intact on failure", async (t) => {
+  const dir = fixture(t), fake = encoder();
+  const original = cut();
+  await renderCut(dir, original, { runner: fake.runner, skin: skinOf(LIGHT) });
+  const saved = loadCut(dir);
+  const before = readFileSync(join(dir, "versions.json"));
+  const files = readdirSync(join(dir, "recordings")).sort();
+  const themed = { ...saved, style: validateStyle({ theme: { palette: "wicked-labs" } }, "Tour", saved.style) };
+  await assert.rejects(renderCut(dir, themed, {
+    runner: fake.runner,
+    fetchSkin: () => assert.fail("an explicit preset never needs crew"),
+    importPlaywright: async () => ({ chromium: { launch: async () => { throw new Error("no browser"); } } }),
+  }), (e) => e.payload?.error === "video_skin_unavailable" && /Chromium/.test(e.payload.hint));
+  assert.deepEqual(loadCut(dir), saved);
+  assert.deepEqual(readFileSync(join(dir, "versions.json")), before);
+  assert.deepEqual(readdirSync(join(dir, "recordings")).sort(), files);
+  assert.equal(fake.calls.filter((c) => c.includes("-filter_complex")).length, 1);
+});
+
+test("Wicked Labs follows the stitched caption windows and leaves a quiet chapter quiet", () => {
+  const value = cut(validateStyle({
+    theme: { palette: "wicked-labs", titleCard: { on: false }, endCard: { on: false } },
+    captions: { wrapChars: 20, maxLines: 1 },
+  }));
+  value.chapters[0].say = "A sentence with enough words for more than a single line.";
+  value.chapters.push({ ...value.chapters[0], id: "two", title: "Two", say: "" });
+  const chapters = timeline(value);
+  const captions = captionEvents(value);
+  const frames = labsFrames(value.style, chapters, captions);
+  assert.equal(frames.length, captions.length + 1);
+  assert.ok(captions.length > 1);
+  assert.deepEqual(frames.slice(0, -1).map((f) => f.lines), captions.map((c) => c.lines));
+  assert.equal(frames.reduce((s, f) => s + f.seconds, 0), 4);
+  assert.deepEqual(frames.at(-1).lines, []);
+  value.style.captions.burnIn = false;
+  assert.deepEqual(labsFrames(value.style, chapters, []).map((f) => f.soft), [true, false]);
+  value.style.captions.on = false;
+  assert.deepEqual(labsFrames(value.style, chapters, []).map((f) => f.soft), [false, false]);
+});
+
+// Like the other real-layout tests, acceptance requires the browser. The regular unit job
+// explicitly omits the Playwright download, and declares missing local dependencies.
+const recorder = await recorderBrowserStatus();
+const missing = !ffmpeg ? "ffmpeg unavailable" : !recorder.ok ? "recorder browser unavailable" : false;
+test("real FFmpeg and Chromium render the selected Labs treatment without libass or external input", {
+  skip: process.env.WI_REQUIRE_BROWSER !== "1" && missing, timeout: 180_000,
+}, async (t) => {
+  assert.ok(!missing, "WI_REQUIRE_BROWSER is set but " + missing);
+  const dir = fixture(t);
+  const file = (name) => join(dir, "recordings", name);
+  const run = (args) => {
+    const r = spawnSync(ffmpeg, ["-loglevel", "error", "-threads", "1", ...args], { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 });
+    assert.equal(r.status, 0, String(r.stderr));
+    return r.stdout;
+  };
+  run(["-f", "lavfi", "-i", "color=c=lime:s=320x180:r=25:d=2", "-c:v", "libvpx-vp9", "-threads", "1", file("_take-one-1.webm")]);
+  const source = cut(validateStyle({
+    theme: { palette: "wicked-labs", titleCard: { title: "<em>Plan a trip</em>", seconds: 0.64 }, endCard: { seconds: 0.59 } },
+    captions: { wrapChars: 35, maxLines: 1 },
+  }));
+  source.chapters[0].say = "Open <the guide> & check {Q} \\N. Choose a time.";
+  source.chapters[0].title = "W".repeat(80);
+  source.chapters[0].outSec = 0.83;
+  const second = "_take-two-1.webm";
+  writeFileSync(file(second), readFileSync(file("_take-one-1.webm")));
+  source.takes.two = [{ ...source.takes.one[0], file: second }];
+  source.chapters.push({ id: "two", title: "Two", say: "Next", take: second, inSec: 0.83, outSec: 2 });
+  const runner = async (args, opts) => {
+    if (args.includes("-filters")) return { status: 0, stderr: " ... overlay VV->V Overlay\n" };
+    if (args.includes("-filter_complex")) {
+      assert.ok(!args.join(" ").includes("<the guide>"));
+      assert.ok(!args.join(" ").includes("<em>"));
+      assert.equal(args[args.indexOf("-safe") + 1], "1");
+      const list = args.find((arg) => arg.endsWith(".ffconcat"));
+      assert.match(readFileSync(list, "utf8"), /^ffconcat version 1\.0\n(file \d+\.png\nduration [\d.]+\n){5}$/);
+    }
+    return ffmpegRunner(ffmpeg)(args, opts);
+  };
+  const { version } = await renderCut(dir, source, { runner, fetchSkin: () => assert.fail("must be offline") });
+  const render = JSON.parse(readFileSync(join(dir, "versions.json"))).versions.at(-1).render;
+  assert.equal(render.palette.theme, "wicked-labs");
+  assert.equal(render.palette.font, "Wicked Sans");
+  assert.equal(render.burnIn, true);
+  assert.equal(render.cardText, true);
+  assert.match(readFileSync(file(render.vtt), "utf8"), /Open &lt;the guide&gt; &amp; check/);
+  assert.deepEqual(loadCut(dir).chapters, source.chapters);
+  assert.equal(readdirSync(file(".")).some((name) => name.startsWith(".labs-")), false);
+  const video = file("_v" + version + ".mp4");
+  const px = (filter, at) => {
+    const input = at === undefined ? ["-i", video] : ["-ss", String(at), "-i", video, "-frames:v", "1"];
+    return run([...input, "-vf", filter, "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]);
+  };
+  // Decode every frame. At 30 fps the 0.64 s card ends at frame 19, followed by exactly 60 source frames.
+  const colors = px("crop=8:8:360:280,scale=1:1");
+  const moving = Array.from({ length: colors.length / 3 }, (_, i) => colors[i * 3 + 1] > 220 && colors[i * 3] < 20);
+  assert.equal(moving.length, 97);
+  assert.equal(moving.indexOf(true), 19);
+  assert.equal(moving.lastIndexOf(true), 78);
+  assert.equal(moving.filter(Boolean).length, 60);
+  // The right half of the progress line first lights at the second chapter's first frame.
+  const bar = px("crop=8:4:1600:1028,scale=1:1");
+  const gold = moving.map((on, i) => on && bar[i * 3] > 180);
+  assert.equal(gold.indexOf(true), Math.round((0.64 + 0.83) * 30));
+  assert.equal(gold.lastIndexOf(true), 78);
+  const count = (data, match) => {
+    let n = 0;
+    for (let i = 0; i < data.length; i += 3) if (match(data[i], data[i + 1], data[i + 2])) n++;
+    return n;
+  };
+  const white = (r, g, b) => Math.min(r, g, b) > 175;
+  const yellow = (r, g, b) => r > 190 && g > 170 && b < 90;
+  assert.ok(count(px("crop=60:60:160:86", 0.3), yellow) > 35, "Labs mark on the title card");
+  assert.ok(count(px("crop=1250:94:160:970", 1.0), white) > 100, "legible lower third");
+  assert.ok(count(px("crop=1250:120:160:514", 3.0), white) > 100, "end title");
 });
