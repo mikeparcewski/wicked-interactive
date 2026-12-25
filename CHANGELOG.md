@@ -5,7 +5,7 @@ All notable changes to `wicked-interactive`. Versions follow [SemVer](https://se
 ## [Unreleased]
 
 ### Added
-- Demo videos keep the recorded stage and import dimensions, and there is a new Wicked Labs presentation style that uses the shipped artwork and fonts. Missing browser prerequisites are now reported, and media is rechecked after a fresh import and export.
+- A Wicked Labs style for demo videos, with its own artwork and fonts. `GET /api/demo/cut` lists the palettes this version supports (`supportedPalettes`). A video imported as `sourceStyle: "wicked-labs"`, with no added cards, captions or skin, keeps its own frame size; every other video is still scaled to 1920x1080.
 
 ### Fixed
 - PDF export now renders with a disposable browser profile that is removed afterwards, so a running browser can no longer swallow the print request, and it avoids first-run and keychain prompts.
