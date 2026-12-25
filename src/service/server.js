@@ -115,6 +115,7 @@ const COMMAND_TYPES = new Set([
  * @param {string} [opts.documentId]
  * @param {(type:string, payload:object)=>any} [opts.emit]  service emit bound to this doc
  * @param {string} [opts.frontendDir]
+ * @param {boolean} [opts.feedbackReceipts]  the parent bridge correlates feedback responses
  * @param {boolean} [opts.standalone]  serve the retired SPA shell (dev only, DES-MERGE-001 §7.13)
  */
 // Run `fn` once the request body has been read to its end (now, if it already has). An aborted request never
@@ -123,7 +124,7 @@ function afterBody(req, fn) {
   if (req.complete && req.readableEnded) fn(); else req.once("end", fn);
 }
 
-export function createServer({ dir, documentId = "doc", emit = () => {}, frontendDir, standalone = standaloneDefault(), recorder = {}, demoCut = {}, deckFitOptions = {}, themeCheck = themeEffect, themeCheckMs = THEME_CHECK_MS } = {}) {
+export function createServer({ dir, documentId = "doc", emit = () => {}, feedbackReceipts = false, frontendDir, standalone = standaloneDefault(), recorder = {}, demoCut = {}, deckFitOptions = {}, themeCheck = themeEffect, themeCheckMs = THEME_CHECK_MS } = {}) {
   const app = express();
   app.use(express.json({ limit: "5mb" }));
 
@@ -328,7 +329,10 @@ export function createServer({ dir, documentId = "doc", emit = () => {}, fronten
   });
 
   app.get("/api/versions", (_req, res) => {
-    try { res.json(loadManifest(dir)); } catch (e) { res.status(404).json({ error: e.message }); }
+    // Advertise the bridge's response contract before the client submits an edit.
+    // This belongs to the current service and is never stored in versions.json.
+    try { res.json({ ...loadManifest(dir), feedback_receipt: feedbackReceipts ? true : undefined }); }
+    catch (e) { res.status(404).json({ error: e.message }); }
   });
 
   function sendVersion(res, v) {
@@ -996,7 +1000,7 @@ export function createMultiServer({ root, frontendDir, standalone = standaloneDe
     if (!isExistingDoc(name)) throw new Error(`unknown or invalid doc: ${name}`);
     if (retiredInfo(name)) throw new Error(`doc retired: ${name}`);
     const dir = docDir(name);
-    const svc = createServer({ dir, documentId: name, emit: serviceEmit(name), frontendDir: null, standalone, recorder, ...(themeCheck ? { themeCheck } : {}) });
+    const svc = createServer({ dir, documentId: name, emit: serviceEmit(name), feedbackReceipts: true, frontendDir: null, standalone, recorder, ...(themeCheck ? { themeCheck } : {}) });
     top.use(`/d/${name}`, svc.app);
     docs.set(name, { svc, dir });
     return docs.get(name);

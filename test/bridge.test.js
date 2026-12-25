@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 process.env.WICKED_BUS_DATA_DIR = mkdtempSync(join(tmpdir(), "wi-bus-bridge-"));
-const { createMultiServer } = await import("../src/service/server.js");
+const { createMultiServer, createServer } = await import("../src/service/server.js");
 const { emitEvent } = await import("../src/service/bus-client.js");
 const { PRODUCERS } = await import("../src/service/events.js");
 
@@ -103,6 +103,9 @@ test("POST /api/docs emits wicked.interactive.doc.created onto the SSE bridge", 
 
 test("UI feedback.submitted → service applies it → version.created + feedback.processed fan back", async () => {
   await createDoc("beta");
+  const before = await fetch(`${base}/d/beta/api/versions`).then((response) => response.json());
+  assert.equal(before.feedback_receipt, true);
+  assert.equal(before.head, 0);
   const bridge = await openBridge();
   try {
     const r = await jpost("/api/events", {
@@ -134,6 +137,17 @@ test("UI feedback.submitted → service applies it → version.created + feedbac
     const html = await (await fetch(`${base}/d/beta/doc`)).text();
     assert.match(html, /Q3 Results/);
   } finally { bridge.close(); }
+});
+
+test("a document without the event bridge does not advertise feedback receipts", async () => {
+  await createDoc("standalone-doc");
+  const single = createServer({ dir: join(root, "standalone-doc"), recorder });
+  const port = await single.start(0);
+  try {
+    const manifest = await fetch(`http://localhost:${port}/api/versions`).then((response) => response.json());
+    assert.equal(manifest.head, 0);
+    assert.equal(manifest.feedback_receipt, undefined);
+  } finally { await single.stop(); }
 });
 
 test("structural loop: feedback.processed carries fragments → scripted agent emits edit.completed → new version", async () => {
