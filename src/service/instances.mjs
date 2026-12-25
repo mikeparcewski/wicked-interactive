@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join, dirname, basename } from "node:path";
 import { homedir } from "node:os";
+import { readLock } from "./serve-bridge.mjs";
 
 export const REGISTRY = join(homedir(), ".wicked-interactive", "instances");
 
@@ -34,9 +35,11 @@ export function deregisterInstance(root, dir = REGISTRY) {
 const isEntry = (e) => e !== null && typeof e === "object" && typeof e.root === "string";
 
 /** The entries bridges up to 0.17.0 keep in the one shared `instances.json` beside the folder. Read
- *  only: during an upgrade they still run, and they alone write that file. */
+ *  only: during an upgrade they still run, and they alone write that file. Nothing cleans it once they
+ *  are gone, so an entry counts only while its root's lockfile, removed on a clean stop, names its pid:
+ *  a later process that got the same pid does not bring a stopped project back. */
 function sharedFileEntries(dir) {
-  try { return Object.values(JSON.parse(readFileSync(join(dirname(dir), "instances.json"), "utf8")) ?? {}).filter(isEntry); }
+  try { return Object.values(JSON.parse(readFileSync(join(dirname(dir), "instances.json"), "utf8")) ?? {}).filter((e) => isEntry(e) && readLock(e.root)?.pid === e.pid); }
   catch { return []; } // no older bridge ran here, or one is writing it now
 }
 
@@ -48,7 +51,8 @@ export function listInstances({ dir = REGISTRY, isAlive } = {}) {
     try { return [JSON.parse(readFileSync(join(dir, n), "utf8"))].filter(isEntry); }
     catch { return []; } // removed since the listing, or unreadable: the others still count
   });
-  const roots = new Set(own.map((i) => i.root)); // a root's own file is the newer word on it
-  const all = [...own, ...sharedFileEntries(dir).filter((i) => !roots.has(i.root))];
-  return isAlive ? all.filter((i) => isAlive(i.pid)) : all;
+  // Liveness first, then one entry per root, the newest: a dead entry never hides a live one.
+  const live = [...sharedFileEntries(dir), ...own].filter((i) => !isAlive || isAlive(i.pid));
+  live.sort((a, b) => String(a.updatedAt ?? "").localeCompare(String(b.updatedAt ?? "")));
+  return [...new Map(live.map((i) => [i.root, i])).values()];
 }

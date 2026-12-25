@@ -2,10 +2,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { registerInstance, deregisterInstance, listInstances } from "../src/service/instances.mjs";
+import { removeLock, writeLock } from "../src/service/serve-bridge.mjs";
 
 test("registry: register → list → re-register (no dupe) → deregister", () => {
   const base = mkdtempSync(join(tmpdir(), "wi-inst-"));
@@ -49,26 +50,58 @@ test("a folder that cannot be made is a false, never a throw (the server still s
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
-test("a bridge from before the folder is listed while it runs, and its file is never written", () => {
+// Bridges up to 0.17.0 share instances.json beside the folder. `world` lays out real roots, with the
+// lockfile a running bridge keeps in each.
+function world() {
   const base = mkdtempSync(join(tmpdir(), "wi-inst-"));
-  const dir = join(base, "instances");
-  const old = JSON.stringify({
-    "/work/old/docs": { root: "/work/old/docs", name: "docs", port: 4400, pid: 111 },
-    "/work/gone/docs": { root: "/work/gone/docs", name: "docs", port: 4401, pid: 222 },
-    "/work/both/docs": { root: "/work/both/docs", name: "docs", port: 4402, pid: 111 },
-  });
-  const isAlive = (pid) => pid !== 222;
+  const shared = join(base, "instances.json");
+  const root = (name) => { const r = join(base, name); mkdirSync(r, { recursive: true }); return r; };
+  const old = (root, port, pid) => ({ root, name: basename(root), port, pid, updatedAt: "2026-01-01T00:00:00.000Z" });
+  return { base, dir: join(base, "instances"), shared, root, old,
+    share: (...entries) => writeFileSync(shared, JSON.stringify(Object.fromEntries(entries.map((e) => [e.root, e])))),
+    clean: () => rmSync(base, { recursive: true, force: true }) };
+}
+const ports = (list) => list.map((i) => i.port).sort();
+
+test("an older bridge is listed while it runs, and its file is never written", () => {
+  const w = world();
   try {
-    writeFileSync(join(base, "instances.json"), old);
-    assert.equal(listInstances({ dir, isAlive }).length, 2, "listed before any new bridge has registered");
-    registerInstance("/work/both/docs", { port: 4500, pid: 333 }, dir); // this one restarted on the new version
-    const live = Object.fromEntries(listInstances({ dir, isAlive }).map((i) => [i.root, i.port]));
-    assert.deepEqual(live, { "/work/both/docs": 4500, "/work/old/docs": 4400 });
-    deregisterInstance("/work/both/docs", dir);
-    assert.equal(readFileSync(join(base, "instances.json"), "utf8"), old);
-    writeFileSync(join(base, "instances.json"), '{"/work/old');
-    assert.deepEqual(listInstances({ dir }), [], "a half-written old file is no error");
-  } finally { rmSync(base, { recursive: true, force: true }); }
+    const [a, gone, both] = ["a", "gone", "both"].map(w.root);
+    w.share(w.old(a, 4400, 111), w.old(gone, 4401, 222), w.old(both, 4402, 111));
+    for (const r of [a, both]) writeLock(r, { pid: 111 });
+    writeLock(gone, { pid: 222 });
+    const before = readFileSync(w.shared, "utf8");
+    const isAlive = (pid) => pid !== 222;
+    assert.deepEqual(ports(listInstances({ dir: w.dir, isAlive })), [4400, 4402], "before any new bridge has registered");
+    registerInstance(both, { port: 4500, pid: 333 }, w.dir); // this one restarted on the new version
+    writeLock(both, { pid: 333 });
+    assert.deepEqual(ports(listInstances({ dir: w.dir, isAlive })), [4400, 4500]);
+    deregisterInstance(both, w.dir); removeLock(both);
+    assert.deepEqual(ports(listInstances({ dir: w.dir, isAlive })), [4400], "stopped: the old entry does not come back");
+    assert.equal(readFileSync(w.shared, "utf8"), before);
+    writeFileSync(w.shared, '{"/work/old');
+    assert.deepEqual(listInstances({ dir: w.dir }), [], "a half-written old file is no error");
+  } finally { w.clean(); }
+});
+
+test("a new bridge that was killed does not hide the older one now running on its root", () => {
+  const w = world();
+  try {
+    const a = w.root("a");
+    registerInstance(a, { port: 4500, pid: 222 }, w.dir); // killed hard: its file stays
+    w.share(w.old(a, 4400, 111)); writeLock(a, { pid: 111 });
+    assert.deepEqual(ports(listInstances({ dir: w.dir, isAlive: (pid) => pid === 111 })), [4400]);
+  } finally { w.clean(); }
+});
+
+test("a stopped project in the old file stays gone when another process gets its pid", () => {
+  const w = world();
+  try {
+    const [stopped, restarted] = ["stopped", "restarted"].map(w.root);
+    w.share(w.old(stopped, 4400, 111), w.old(restarted, 4401, 112)); // both pids are in use again
+    registerInstance(restarted, { port: 4500, pid: 333 }, w.dir); writeLock(restarted, { pid: 333 });
+    assert.deepEqual(ports(listInstances({ dir: w.dir, isAlive: () => true })), [4500]);
+  } finally { w.clean(); }
 });
 
 test("one unreadable entry and a half-written one hide no other instance", () => {
