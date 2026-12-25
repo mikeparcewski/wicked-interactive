@@ -29,7 +29,7 @@ import { isRetired as manifestRetired, retireManifest, versionCreated, readRunId
 import { REQUESTS_DIR } from "./structural.js";
 import { generationPlaceholder } from "./generation.js";
 import { demoPlaceholder, exportGif, recordDemo, RECORDINGS_DIR } from "./demo.js";
-import { loadCut, loadCutVersion, restoreCut, recutCut, validateStyle, checkRev, checkHead, findRequest, readRequestId, isCut, cutExists, newestCutVersion, timeline, closed, ffmpegCapabilities, ffmpegContext, renderCut, importStagePath, importCut, CutError, CUT_FILE } from "./demo-cut.js";
+import { SUPPORTED_PALETTES, loadCut, loadCutVersion, restoreCut, recutCut, validateStyle, checkRev, checkHead, findRequest, readRequestId, isCut, cutExists, newestCutVersion, timeline, closed, ffmpegCapabilities, ffmpegContext, renderCut, importStagePath, importCut, CutError, CUT_FILE } from "./demo-cut.js";
 /** One staged chapter's upload cap. */
 const IMPORT_UPLOAD_LIMIT = 1024 * 1024 * 1024;
 /** One brand source a learn reads (a PDF or an image the operator chose in studio). */
@@ -198,7 +198,7 @@ export function createServer({ dir, documentId = "doc", emit = () => {}, feedbac
       const chapters = cut.chapters.map((c) => ({ ...c, startSec: start.get(c.id).at, durationSec: start.get(c.id).end - start.get(c.id).at }));
       const render = manifest.versions.find((v) => v.version === cut.version)?.render ?? null;
       // `head`: the document's head, the token every cut mutation's expect_head names (a page version can sit over the cut).
-      res.json({ ...cut, head: manifest.head, chapters, render, style, ffmpeg: await ffmpegCapabilities(demoCut),
+      res.json({ ...cut, head: manifest.head, chapters, render, style, supportedPalettes: SUPPORTED_PALETTES, ffmpeg: await ffmpegCapabilities(demoCut),
         skin: skin && { source: skin.source, theme: skin.theme, palette: skin.palette },
         resolvedTheme: effectiveTheme(style.theme, skin) });
     } catch (e) { cutFailure(res, e); }

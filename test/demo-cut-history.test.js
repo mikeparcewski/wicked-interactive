@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { initWorkspace, loadManifest, rethemeHead } from "../src/service/workspace.js";
 import { createServer } from "../src/service/server.js";
 import { exportGif } from "../src/service/demo.js";
-import { defaultStyle, renderCut, loadCut, loadCutVersion, restoreCut, cutSnapshotFile } from "../src/service/demo-cut.js";
+import { defaultStyle, validateStyle, renderCut, loadCut, loadCutVersion, restoreCut, cutSnapshotFile } from "../src/service/demo-cut.js";
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "wi-cut-hist-"));
@@ -115,6 +115,13 @@ test("routes: GET cut?version, POST restore, and a fork of a cut document is ref
   assert.equal((await req("GET", "/api/demo/cut?version=0")).status, 404);
   assert.equal((await req("GET", "/api/demo/cut?version=x")).body.field, "version");
   const head = await req("GET", "/api/demo/cut");
+  assert.deepEqual(head.body.supportedPalettes, ["skin", "custom", "wicked-labs"]);
+  assert.deepEqual(old.body.supportedPalettes, head.body.supportedPalettes);
+  for (const palette of head.body.supportedPalettes) {
+    assert.equal(validateStyle({ theme: { palette } }).theme.palette, palette);
+  }
+  assert.throws(() => validateStyle({ theme: { palette: "unknown" } }), { payload: { error: "invalid_body", field: "style.theme.palette" } });
+  assert.ok(!("supportedPalettes" in loadCut(dir)), "capabilities belong to the renderer, not the saved cut");
   const restored = await req("POST", "/api/demo/restore", { rev: head.body.rev, from: v1.version });
   assert.equal(restored.status, 200);
   assert.equal(restored.body.parent, head.body.version);

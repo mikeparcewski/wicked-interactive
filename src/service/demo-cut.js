@@ -14,6 +14,8 @@ import { LabsError, labsOverlay } from "./video-labs.js";
 import { themed, resolveThemeTokens } from "./theme-source.js";
 
 export const CUT_FILE = "demo-cut.json";
+// The cut read advertises accepted style values. A particular render can still need local tools.
+export const SUPPORTED_PALETTES = Object.freeze(["skin", "custom", "wicked-labs"]);
 export class CutError extends Error {
   constructor(error, field, status = 400, extra = {}) {
     super(error);
@@ -72,7 +74,7 @@ export function validateStyle(value, title = "Demo", base = defaultStyle(title))
         Object.assign(result.theme[key], v);
       } else {
         if (key === "palette") {
-          if (v !== "skin" && v !== "custom" && v !== "wicked-labs") bad(field);
+          if (!SUPPORTED_PALETTES.includes(v)) bad(field);
         } else if (key === "font") {
           if (!["Archivo", "Inter", "Roboto", "Source Sans 3", "IBM Plex Sans", "system-ui"].includes(v)) bad(field);
         } else { text(v, field); if (!isColor(v)) bad(field); }
