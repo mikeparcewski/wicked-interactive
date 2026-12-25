@@ -4,6 +4,9 @@ All notable changes to `wicked-interactive`. Versions follow [SemVer](https://se
 
 ## [Unreleased]
 
+### Fixed
+- Saving imported speaker notes now replaces the submitted text once, including in PowerPoint. Editing several notes sections together requires an updated Studio. Earlier clients cannot overwrite the later sections. Notes with review anchors remain protected.
+
 ### Added
 - A Wicked Labs style for demo videos, with its own artwork and fonts. `GET /api/demo/cut` lists the palettes this version supports (`supportedPalettes`). A video imported as `sourceStyle: "wicked-labs"`, with no added cards, captions or skin, keeps its own frame size; every other video is still scaled to 1920x1080.
 

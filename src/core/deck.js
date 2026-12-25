@@ -28,7 +28,9 @@ import { createHash } from "node:crypto";
 
 export const SLIDE_SELECTOR = "section, [data-slide], .slide";
 export const SLIDE_ID_ATTR = "data-slide-id";
+// Keep the historical selector for deriving stable ids and automatically linking authored .notes.
 export const NOTES_SELECTOR = "aside.notes[data-notes-for]";
+const MARKED_NOTES = "aside[data-notes-for]";
 export const DECK_OPS = ["slide-insert", "slide-duplicate", "slide-move", "notes-set"];
 /** The styles a deck is created with (POST /api/docs `style`); the exporter's set. */
 export const DECK_STYLES = new Set(["ppt", "slides"]);
@@ -56,8 +58,15 @@ const isContainer = (el) => {
 // Nothing inside a notes aside is a slide either: the builder reads all of it as notes text (codex r4).
 export function topSlides($) {
   return $(SLIDE_SELECTOR).toArray().filter((el) => isContainer(el)
-    && $(el).parents("aside[data-notes-for]").length === 0
+    && $(el).parents(MARKED_NOTES).length === 0
     && $(el).parents(SLIDE_SELECTOR).filter((_, p) => isContainer(p)).length === 0);
+}
+
+// The editor and PowerPoint also read imported notes without the CSS class.
+// An inner note's text already belongs to its outer note.
+function ownNotes($, slide) {
+  return $(slide).find(MARKED_NOTES).toArray().filter((n) =>
+    $(n).parents(SLIDE_SELECTOR).first()[0] === slide && $(n).parents(MARKED_NOTES).length === 0);
 }
 
 /** A slide's identity-free shape: its tags and text, without anchors, ids, styles or notes. */
@@ -156,7 +165,7 @@ export function applyDeckOp($, item) {
   switch (item.type) {
     case "slide-insert": {
       const $c = $(target).clone();
-      $c.find(NOTES_SELECTOR).remove();
+      $c.find(MARKED_NOTES).remove();
       dropIds($, $c);
       clearText($, $c);
       placeAfter($, $c, after);
@@ -165,7 +174,8 @@ export function applyDeckOp($, item) {
     case "slide-duplicate": {
       const $c = $(target).clone();
       dropIds($, $c);
-      $c.find(NOTES_SELECTOR).removeAttr("data-notes-for");
+      // Only the copy receives a new link. Rewriting originals could stale a review.
+      $c.find(MARKED_NOTES).addClass("notes").removeAttr("data-notes-for");
       $(target).after($c);
       // The copy's notes are re-pointed once its id is assigned (see linkNotes).
       return { ok: true };
@@ -187,10 +197,12 @@ export function applyDeckOp($, item) {
       const text = String(item.value ?? "");
       const $t = $(target);
       // Only the slide's OWN notes (a nested slide's are its own).
-      const own = $t.find(NOTES_SELECTOR).toArray().filter((n) => $(n).parents(SLIDE_SELECTOR).first()[0] === target);
+      const own = ownNotes($, target);
       // Notes that carry review anchors (written before I-D1) cannot be replaced without dropping them
       // (INV-2): refused as an item, so the rest of a batch still lands (codex r1).
       if (own.some((n) => $(n).is("[data-wid]") || $(n).find("[data-wid]").length > 0)) return { ok: false, reason: "notes-hold-anchors" };
+      // Earlier clients read only the first section. Never clear unseen sections.
+      if (own.length > 1 && item.notes_scope !== "all") return { ok: false, reason: "multiple-note-sections" };
       if (text.trim() === "") { for (const n of own) $(n).remove(); return { ok: true }; }
       let $n = own.length > 0 ? $(own[0]) : null;
       for (const extra of own.slice(1)) $(extra).remove();
@@ -198,6 +210,7 @@ export function applyDeckOp($, item) {
         $n = $("<aside></aside>").addClass("notes");
         $t.append($n);
       }
+      if (!$n.hasClass("notes")) $n.addClass("notes");
       $n.attr("data-notes-for", item.selector).attr("hidden", "").attr("data-wi-no-anchor", "");
       $n.text(text); // TEXT, never markup (#247)
       return { ok: true };
@@ -221,7 +234,7 @@ export function linkNotes($) {
 /** The deck as data: `[{ id, notes }]` in document order (what a client or the exporter reads). */
 export function deckOutline($) {
   return topSlides($).map((el) => {
-    const notes = $(el).find(NOTES_SELECTOR).toArray().filter((n) => $(n).parents(SLIDE_SELECTOR).first()[0] === el);
-    return { id: $(el).attr(SLIDE_ID_ATTR) ?? null, notes: notes.length ? $(notes[0]).text() : "" };
+    const notes = ownNotes($, el).map((n) => $(n).text()).filter((text) => text.trim()).join("\n");
+    return { id: $(el).attr(SLIDE_ID_ATTR) ?? null, notes };
   });
 }
