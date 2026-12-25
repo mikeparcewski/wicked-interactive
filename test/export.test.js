@@ -771,13 +771,15 @@ test("#287 chromeRenderer serves the print copy from a loopback http origin, nev
     const seen = join(dir, "seen.json");
     // A stand-in browser: records the URL it was handed, fetches it, probes a second path, writes a PDF.
     writeFileSync(fake, `#!/usr/bin/env node
-import { writeFileSync } from "node:fs";
+import { statSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const url = args[args.length - 1];
 const pdf = args.find((a) => a.startsWith("--print-to-pdf=")).slice("--print-to-pdf=".length);
+const profile = args.find((a) => a.startsWith("--user-data-dir=")).slice("--user-data-dir=".length);
+if (!statSync(profile).isDirectory()) throw new Error("expected a private Chrome profile");
 const page = await (await fetch(url)).text();
 const other = (await fetch(new URL("/other.html", url))).status;
-writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ url, page, other }));
+writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ url, page, other, profile }));
 writeFileSync(pdf, "%PDF-1.4 fake");
 `);
     chmodSync(fake, 0o755);
@@ -788,6 +790,7 @@ writeFileSync(pdf, "%PDF-1.4 fake");
     assert.match(r.url, /^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f-]{36}\.html$/);
     assert.equal(r.page, "<p>PRINT-COPY</p>");
     assert.equal(r.other, 404, "only the token path is served");
+    assert.equal(existsSync(r.profile), false, "the isolated profile is removed");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

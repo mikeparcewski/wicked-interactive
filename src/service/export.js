@@ -13,6 +13,8 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, realpathSync } from "node:fs";
 import { join, dirname, resolve, basename, relative, isAbsolute, sep, delimiter } from "node:path";
 import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createServer as createHttpServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import * as cheerio from "cheerio";
@@ -866,28 +868,36 @@ export async function launchRenderBrowser({ importPlaywright = () => import("pla
  * Existing callers pass only `{ chromePath }`; the signature/defaults are unchanged.
  * @returns {Promise<void>}
  */
-export function chromeRenderer(htmlPath, pdfPath, opts = {}) {
+export async function chromeRenderer(htmlPath, pdfPath, opts = {}) {
   const { chromePath, noHeaderFooter = true, args = [] } = opts;
   const chrome = findChrome(chromePath);
   if (!chrome) throw new Error("no Chrome/Chromium found for PDF render (set WI_CHROME)");
-  const flags = ["--headless=new", "--disable-gpu", "--no-sandbox"];
+  const flags = ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check"];
+  // A daemon must not block on an interactive macOS keychain prompt.
+  if (process.platform === "darwin") flags.push("--use-mock-keychain", "--password-store=basic");
   if (noHeaderFooter) flags.push("--no-pdf-header-footer");
-  return serveOnce(htmlPath, (url) => new Promise((resolveP, reject) => {
-    flags.push(...args, `--print-to-pdf=${pdfPath}`, url);
-    // ignore stdout (unread + full → deadlock); pipe stderr only; guard the stderr stream.
-    const child = spawn(chrome, flags, { timeout: 60000, stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr?.on("data", (d) => { stderr += d; });
-    child.stderr?.on("error", () => {});
-    child.on("error", reject);
-    child.on("close", (code, signal) => {
-      if (code !== 0 || !existsSync(pdfPath)) {
-        reject(new Error(`chrome PDF render failed (${signal ? `signal ${signal}` : `status ${code}`}): ${stderr.slice(0, 300)}`));
-      } else {
-        resolveP();
-      }
-    });
-  }));
+  // A shared Chrome profile can hand the request to an existing browser and exit without printing.
+  const profile = await mkdtemp(join(tmpdir(), "wicked-pdf-"));
+  try {
+    return await serveOnce(htmlPath, (url) => new Promise((resolveP, reject) => {
+      flags.push(...args, `--user-data-dir=${profile}`, `--print-to-pdf=${pdfPath}`, url);
+      // ignore stdout (unread + full → deadlock); pipe stderr only; guard the stderr stream.
+      const child = spawn(chrome, flags, { timeout: 60000, stdio: ["ignore", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr?.on("data", (d) => { stderr += d; });
+      child.stderr?.on("error", () => {});
+      child.on("error", reject);
+      child.on("close", (code, signal) => {
+        if (code !== 0 || !existsSync(pdfPath)) {
+          reject(new Error(`chrome PDF render failed (${signal ? `signal ${signal}` : `status ${code}`}): ${stderr.slice(0, 300)}`));
+        } else {
+          resolveP();
+        }
+      });
+    }));
+  } finally {
+    await rm(profile, { recursive: true, force: true });
+  }
 }
 
 /**

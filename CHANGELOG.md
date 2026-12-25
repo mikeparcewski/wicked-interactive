@@ -4,6 +4,9 @@ All notable changes to `wicked-interactive`. Versions follow [SemVer](https://se
 
 ## [Unreleased]
 
+### Fixed
+- PDF export now renders with a disposable browser profile that is removed afterwards, so a running browser can no longer swallow the print request, and it avoids first-run and keychain prompts.
+
 ### Added
 - Creating a document accepts an optional `artifact_kind` (a lowercase editor identifier, validated on create) that is stored in the manifest and returned when listing documents, separate from the export style.
 
