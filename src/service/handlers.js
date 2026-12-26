@@ -14,9 +14,11 @@
 
 import { readFileSync, existsSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { writeFeedback, applyFeedbackItems, loadManifest } from "./workspace.js";
+import * as cheerio from "cheerio";
+import { instrument } from "../core/instrument.js";
+import { writeFeedback, applyFeedbackItems, loadManifest, readVersionHtml } from "./workspace.js";
 import { versionCreated, readRunId, readExpectHead } from "../core/versions.js";
-import { DECK_OPS, isDeckManifest, isSafeSlideId } from "../core/deck.js";
+import { applyDeckOp, DECK_OPS, isDeckManifest, isSafeSlideId } from "../core/deck.js";
 import { applyStructuralResults, REQUESTS_DIR } from "./structural.js";
 import { applyGeneratedHtml } from "./generation.js";
 import { recordDemo } from "./demo.js";
@@ -104,8 +106,13 @@ export function deckOpProblem(op) {
   if (op.type === "slide-insert" || op.type === "slide-move") {
     if (op.after !== null && op.after !== "" && !isSafeSlideId(op.after)) return "op.after must be a slide id, or null for first";
   }
-  if (op.type === "notes-set" && typeof op.text !== "string") return "op.text must be text";
-  if (op.type === "notes-set" && op.text.length > 20000) return "op.text is too long (20000 characters at most)";
+  if (op.type === "notes-set") {
+    // Omit text on a full-field write. A server without this contract will reject it.
+    if (op.all_notes_text !== undefined && op.text !== undefined) return "send either text or all_notes_text";
+    const value = op.all_notes_text === undefined ? op.text : op.all_notes_text;
+    if (typeof value !== "string") return "op.text must be text";
+    if (value.length > 20000) return "op.text is too long (20000 characters at most)";
+  }
   return null;
 }
 
@@ -128,6 +135,17 @@ export async function materializeDeckOp(dir, { expect_head: expectHead, op, auth
     ...(op.type === "slide-insert" || op.type === "slide-move" ? { after: op.after ?? "" } : {}),
     ...(op.type === "notes-set" ? { value: op.text } : {}),
   };
+  if (op.type === "notes-set") {
+    if (deckOpProblem(op)) return { refused: "invalid-notes", head: manifest.head };
+    if (op.all_notes_text !== undefined) {
+      item.value = op.all_notes_text;
+      item.notes_scope = "all";
+    }
+    // The same instrumented base and operation as regeneration. Check before reserving a file.
+    const base = instrument(readVersionHtml(dir, manifest.head), { slideIds: true });
+    const check = applyDeckOp(cheerio.load(base.html, null, false), item);
+    if (!check.ok) return { refused: check.reason, head: manifest.head };
+  }
   const items = [item];
   const { version, parent } = writeFeedback(dir, { items, author: author ?? "studio" });
   const result = await applyFeedbackItems(dir, { version, parent, items }, themeOpts(ctx, dir));

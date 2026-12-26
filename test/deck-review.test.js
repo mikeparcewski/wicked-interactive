@@ -34,6 +34,22 @@ const quiet = { emit: () => {}, themeOpts: { theme: false } };
 const deckOp = (dir, op) => materializeDeckOp(dir, { expect_head: head(dir), op }, quiet);
 const at = (n) => () => `2026-10-13T00:00:0${n}Z`;
 
+test("a newer writer leaves a legacy slide's classless notes link and approval alone", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wi-deck-upgrade-"));
+  try {
+    const html = '<section data-slide-id="a" data-wid="section-0"><h1 data-wid="ha">A</h1>'
+      + '<aside data-notes-for="old" hidden data-wi-no-anchor>Original</aside></section>'
+      + '<section data-slide-id="b" data-wid="section-1"><h1 data-wid="hb">B</h1></section>';
+    initWorkspace(dir, html, { style: "ppt", theme: false, instrument: false });
+    for (const slide_id of ["a", "b"]) {
+      assert.ok(recordDecision(dir, { version: 0, slide_id, decision: "approved" }).decision);
+    }
+    assert.equal((await deckOp(dir, { type: "notes-set", slide: "b", text: "Changed B" })).version, 1);
+    assert.match(readVersionHtml(dir, 1), /data-notes-for="old"/);
+    assert.deepEqual(reviewFor(dir).slides.map((s) => s.decision.current), [true, false]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("every top-level slide has a content hash; a nested section is part of its slide", () => {
   const h = slideHashes('<section data-slide-id="a"><h1>A</h1><section><p>in A</p></section></section><section data-slide-id="b"><h1>B</h1></section>');
   assert.deepEqual(h.map((s) => s.slide_id), ["a", "b"]);

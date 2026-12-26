@@ -331,7 +331,7 @@ export function createServer({ dir, documentId = "doc", emit = () => {}, feedbac
   app.get("/api/versions", (_req, res) => {
     // Advertise the bridge's response contract before the client submits an edit.
     // This belongs to the current service and is never stored in versions.json.
-    try { res.json({ ...loadManifest(dir), feedback_receipt: feedbackReceipts ? true : undefined }); }
+    try { res.json({ ...loadManifest(dir), feedback_receipt: feedbackReceipts ? true : undefined, notes_sections: true }); }
     catch (e) { res.status(404).json({ error: e.message }); }
   });
 
@@ -391,6 +391,10 @@ export function createServer({ dir, documentId = "doc", emit = () => {}, feedbac
         if (r.cutDocument) return res.status(409).json({ error: "cut_document" });
         if (r.notDeck) return res.status(409).json({ error: "not_a_deck" });
         if (r.headMoved) return res.status(409).json({ error: "head_moved", head: r.head });
+        if (r.refused === "multiple-note-sections") return res.status(422).json({
+          error: "refused", reason: r.refused, head: r.head,
+          message: "This slide has several notes sections. Update Studio to edit all of them together. Nothing was saved.",
+        });
         if (r.refused) return res.status(422).json({ error: "refused", reason: r.refused, head: r.head });
         if (r.unchanged) return res.json({ unchanged: true, head: r.head });
         return res.json({ version: r.version, parent: r.parent });

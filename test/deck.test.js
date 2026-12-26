@@ -60,6 +60,12 @@ test("a deck's top-level slides get a stable data-slide-id; a document's section
   assert.equal(nested.slideIds.length, 2);
 });
 
+test("legacy unnumbered slides retain their original identities when only one has imported notes", () => {
+  const html = '<section><h1>Same</h1><aside data-notes-for="legacy" hidden data-wi-no-anchor>First</aside></section><section><h1>Same</h1></section>';
+  // Assigned by the previous reader. Changing the shape rule can give the first slide the second's id.
+  assert.deepEqual(instrument(html, { slideIds: true }).slideIds, ["sa7fbe5d11a", "s6da4162f6f"]);
+});
+
 test("identical slides still get distinct ids", () => {
   const { slideIds } = instrument("<section><h2>Same</h2></section><section><h2>Same</h2></section>", { slideIds: true });
   assert.equal(new Set(slideIds).size, 2);
@@ -250,6 +256,12 @@ test("POST /api/deck: expect_head required, op shape checked, 409 head_moved, on
   const post = (body) => fetch(`http://localhost:${port}/api/deck`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   try {
     const [a, , c] = idsOf(headHtml(dir));
+    const live = await (await fetch(`http://localhost:${port}/api/versions`)).json();
+    assert.equal(live.notes_sections, true);
+    assert.equal(loadManifest(dir).notes_sections, undefined);
+    for (const bad of [{ all_notes_text: null }, { all_notes_text: "a", text: "b" }, { all_notes_text: "x".repeat(20001) }]) {
+      assert.equal((await post({ expect_head: 0, op: { type: "notes-set", slide: a, ...bad } })).status, 400);
+    }
     assert.equal((await post({ op: { type: "slide-move", slide: a, after: c } })).status, 400, "no expect_head");
     assert.equal((await post({ expect_head: 0, op: { type: "slide-shuffle", slide: a } })).status, 400);
     assert.equal((await post({ expect_head: 0, op: { type: "slide-move", slide: 'x"]', after: null } })).status, 400, "an id the selector cannot name");
@@ -269,6 +281,86 @@ test("POST /api/deck: expect_head required, op shape checked, 409 head_moved, on
 
 // The exported .pptx read back with an independent reader (fixtures/read-pptx.js): slide texts and notes.
 const exported = async (dir, version) => readPptx(readFileSync((await exportPptx(dir, version)).path)).slides;
+test("editing several speaker notes sections replaces the complete field once, including in PPTX", async () => {
+  const dir = deck('<section><h1>A</h1><aside class="notes" data-notes-for="a" hidden data-wi-no-anchor>First</aside>'
+    + '<aside data-notes-for="a" hidden data-wi-no-anchor>Second</aside></section>'
+    + '<section><h1>B</h1><aside class="notes" hidden data-wi-no-anchor>Other</aside></section>');
+  try {
+    const before = headHtml(dir);
+    const [a, b] = deckOutline(cheerio.load(before, null, false));
+    assert.equal(a.notes, "First\nSecond");
+    assert.equal(b.notes, "Other");
+    const files = readdirSync(dir).sort();
+    for (const text of ["Edited", ""]) {
+      const r = await op(dir, { type: "notes-set", slide: a.id, text });
+      assert.equal(r.refused, "multiple-note-sections");
+      assert.equal(head(dir), 0);
+      assert.deepEqual(readdirSync(dir).sort(), files);
+      assert.deepEqual(r.events, []);
+    }
+    const text = a.notes.replace("First", "Edited");
+    assert.equal((await op(dir, { type: "notes-set", slide: a.id, all_notes_text: text })).version, 1);
+    const saved = parseFeedback(readFileSync(join(dir, "_v1.md"), "utf8")).items[0];
+    assert.equal(saved.notes_scope, "all");
+    assert.equal(saved.value, text);
+    const $ = cheerio.load(headHtml(dir), null, false);
+    assert.equal($('[data-slide-id="' + a.id + '"] aside[data-notes-for]').length, 1);
+    assert.deepEqual(deckOutline($), [{ ...a, notes: text }, b]);
+    assert.deepEqual((await exported(dir, 1)).map((s) => s.notes), [text, "Other"]);
+    assert.equal(readVersionHtml(dir, 0), before);
+    assert.equal((await exported(dir, 0))[0].notes, "First\nSecond");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("only an explicit full-field clear can remove two unanchored notes sections", async () => {
+  const dir = deck('<section><h1>A</h1><aside class="notes" data-notes-for="a" hidden data-wi-no-anchor>First</aside>'
+    + '<aside class="notes" data-notes-for="a" hidden data-wi-no-anchor>Second</aside></section>');
+  try {
+    const [slide] = idsOf(headHtml(dir));
+    const files = readdirSync(dir).sort();
+    assert.equal((await op(dir, { type: "notes-set", slide, text: "" })).refused, "multiple-note-sections");
+    assert.deepEqual(readdirSync(dir).sort(), files);
+    assert.equal((await op(dir, { type: "notes-set", slide, all_notes_text: "" })).version, 1);
+    assert.equal((await exported(dir, 1))[0].notes, "");
+    assert.equal((await exported(dir, 0))[0].notes, "First\nSecond");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a notes marker without the CSS class survives a copy, but is replaced on edit and removed on clear", async () => {
+  const dir = deck('<section><h1>A</h1><aside data-notes-for="old" hidden data-wi-no-anchor>Old</aside><aside>Body</aside></section>');
+  try {
+    const [a] = idsOf(headHtml(dir));
+    await op(dir, { type: "slide-duplicate", slide: a });
+    const [, copy] = idsOf(headHtml(dir));
+    await op(dir, { type: "slide-insert", slide: a, after: copy });
+    await op(dir, { type: "notes-set", slide: a, text: "New" });
+    const $ = cheerio.load(headHtml(dir), null, false);
+    assert.equal($('aside.notes[data-notes-for="' + a + '"]').text(), "New");
+    assert.equal($('aside[data-notes-for="' + copy + '"]').text(), "Old");
+    assert.equal($('[data-slide-id="' + a + '"] aside:not([data-notes-for])').text(), "Body");
+    assert.equal($("aside[data-notes-for]").length, 2);
+    assert.deepEqual((await exported(dir, head(dir))).map((s) => s.notes), ["New", "Old", ""]);
+    await op(dir, { type: "notes-set", slide: copy, text: "" });
+    assert.deepEqual((await exported(dir, head(dir))).map((s) => s.notes), ["New", "", ""]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a review anchor in a later notes section without the class protects the whole edit", async () => {
+  const dir = deck('<section><h1>A</h1><aside class="notes" data-notes-for="a" hidden data-wi-no-anchor>First</aside>'
+    + '<aside data-notes-for="a" hidden><span data-wid="held">Second</span></aside></section>');
+  try {
+    const before = headHtml(dir);
+    const [slide] = idsOf(before);
+    const files = readdirSync(dir).sort();
+    for (const change of [{ text: "Old client" }, { all_notes_text: "New" }, { all_notes_text: "" }]) {
+      assert.equal((await op(dir, { type: "notes-set", slide, ...change })).refused, "notes-hold-anchors");
+      assert.deepEqual(readdirSync(dir).sort(), files);
+      assert.equal(head(dir), 0);
+      assert.equal(headHtml(dir), before);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a reorder and notes round-trip through PPTX: slide order and the notes page", async () => {
   const dir = deck();
   try {

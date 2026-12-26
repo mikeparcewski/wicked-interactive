@@ -94,6 +94,7 @@ function finalizeItem({ selector, _fields }) {
     instruction: _fields.instruction ?? null,
     before: _fields.before ?? null,
     value: notesValue(_fields.type, _fields.value ?? null),
+    ...(_fields.type === "notes-set" && _fields.notes_scope === "all" ? { notes_scope: "all" } : {}),
     style: _fields.style ?? null,
     class_add: normalizeList(_fields.class_add),
     class_remove: normalizeList(_fields.class_remove),
@@ -138,6 +139,7 @@ export function serializeFeedback({ frontmatter, items }) {
     if (it.instruction != null) lines.push(`- instruction: ${it.instruction}`);
     if (it.before != null) lines.push(`- before: ${it.before}`);
     if (it.value != null) lines.push(`- value: ${it.type === "notes-set" ? JSON.stringify(String(it.value)) : it.value}`);
+    if (it.type === "notes-set" && it.notes_scope === "all") lines.push("- notes_scope: all");
     if (it.style != null) lines.push(`- style: ${JSON.stringify(it.style)}`);
     if (it.class_add) lines.push(`- class_add: [${it.class_add.join(", ")}]`);
     if (it.class_remove) lines.push(`- class_remove: [${it.class_remove.join(", ")}]`);
