@@ -74,6 +74,19 @@ function prepare(html, dir) {
   return inlined;
 }
 
+/**
+ * One screenshot. Headless Chrome now and then answers "Unable to capture screenshot" for a page it captures
+ * fine a moment later, so exactly that answer is tried once more. Any other error, and a second one, stands.
+ */
+export async function capture(page, options) {
+  try { return await page.screenshot(options); }
+  catch (e) {
+    if (!/Unable to capture screenshot/.test(String(e?.message ?? e))) throw e;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return page.screenshot(options);
+  }
+}
+
 /** Load a version into a page, settled: fonts ready, SVG animations paused, CSS animations finished; its size. */
 async function load(page, html) {
   await page.setContent(html, { waitUntil: "load" });
@@ -82,7 +95,7 @@ async function load(page, html) {
     return document.fonts.ready.then(() => undefined);
   });
   // A first capture fast-forwards finite animations, so the size is measured in their final layout.
-  await page.screenshot({ animations: "disabled", caret: "hide", clip: { x: 0, y: 0, width: 1, height: 1 } });
+  await capture(page, { animations: "disabled", caret: "hide", clip: { x: 0, y: 0, width: 1, height: 1 } });
   const size = await page.evaluate(() => ({
     width: Math.ceil(Math.max(document.documentElement.scrollWidth, document.body?.scrollWidth ?? 0, 1)),
     height: Math.ceil(Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0, 1)),
@@ -91,7 +104,7 @@ async function load(page, html) {
   return size;
 }
 
-const shot = (page, y, width, height) => page.screenshot({
+const shot = (page, y, width, height) => capture(page, {
   fullPage: true, animations: "disabled", caret: "hide", type: "png", clip: { x: 0, y, width, height: Math.min(BAND, height - y) },
 });
 
