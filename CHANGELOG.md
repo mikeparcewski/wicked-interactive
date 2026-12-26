@@ -4,17 +4,23 @@ All notable changes to `wicked-interactive`. Versions follow [SemVer](https://se
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-28
+
+Minor: a PDF export leaves remote pictures, fonts and styles out by default. Studio 0.25.0 says what is missing and
+offers the export again with remote content. Before you upgrade, save open work and let document jobs finish.
+
 ### Added
 - A Wicked Labs style for demo videos, with its own artwork and fonts. `GET /api/demo/cut` lists the palettes this version supports (`supportedPalettes`). Clips imported with `sourceStyle: "wicked-labs"` keep their original dimensions when rendered without cards, an overlay or burned-in captions. Other cut renders use a 1920x1080 canvas.
-- Creating a document accepts an optional `artifact_kind` (a lowercase editor identifier, validated on create) that is stored in the manifest and returned when listing documents, separate from the export style.
+- Creating a document other than a demo accepts an optional `artifact_kind` (a lowercase editor identifier, validated on create) that is stored in the manifest and returned when listing documents, separate from the export style.
 
 ### Fixed
 - A PDF export no longer contacts any host unless the request sets `"allow_remote": true`. By default, remote images, styles, fonts and scripts are missing from the PDF, and each one the export detects is listed in `dependencies.remote` with `blocked: true`. A document that relies on them needs local copies or `allow_remote`. The `export.generated` event reports how many were left out as `remote_blocked`, and the `--standalone` UI names them and offers to export again with remote content. A PDF export with `"offline": true` is now also refused when the page asks for a host while it is being printed.
 - The `--standalone` UI shows an item left out of a PDF by its host and file name only, never with a user name, password, folder, query or fragment. Data that is not a web address is shown by its kind.
-- Changing the theme of a document no longer fails when Chrome cannot take one of the check's screenshots at the first try. That one error is tried once more; if it happens again, the request still answers "try again in a moment".
+- Changing the theme of a document no longer fails when Chrome cannot take one of the check's screenshots at the first try. That one error is tried once more; if it happens again, the request answers 503 `theme_check_unavailable` and no version is made.
 - Saving imported speaker notes now replaces the submitted text once, including in PowerPoint. Editing several notes sections together requires an updated Studio. Earlier clients cannot overwrite the later sections. Notes with review anchors remain protected.
 - Chrome uses a temporary profile for each PDF export, skips first-run prompts and requests a mock keychain on macOS. If the profile cannot be removed, the service logs a warning and preserves the print result.
-- Replies to a submitted edit now carry its `correlation_id`, including when the document has moved on (`head_moved`), so a client can match each reply to its edit. `feedback_receipt: true` in a reply, and in `GET /api/versions`, says this is supported. It does not mean the edit was saved, so a client still needs a timeout.
+- Replies to a submitted edit now carry its `correlation_id`, including when the document has moved on (`head_moved`), so a client can match each reply to its edit. `feedback_receipt: true` in the response to the submission, and in `GET /api/versions`, says this is supported. It does not mean the edit was saved, so a client still needs a timeout.
+- Starting or stopping one project's document service no longer drops another project from the list. During an upgrade, the list can still include running services that use the older shared registry.
 
 ## [0.17.0] — 2026-11-25
 
@@ -579,7 +585,9 @@ published; 0.14.1 ships its changes too.
 ### Fixed
 - Help text for `create` subcommand now shows `--output <path>` instead of `--out <path>`.
 
-[Unreleased]: https://github.com/mikeparcewski/wicked-interactive/compare/v0.16.2...HEAD
+[Unreleased]: https://github.com/mikeparcewski/wicked-interactive/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/mikeparcewski/wicked-interactive/compare/v0.17.0...v0.18.0
+[0.17.0]: https://github.com/mikeparcewski/wicked-interactive/compare/v0.16.2...v0.17.0
 [0.16.2]: https://github.com/mikeparcewski/wicked-interactive/compare/v0.16.1...v0.16.2
 [0.16.1]: https://github.com/mikeparcewski/wicked-interactive/compare/v0.16.0...v0.16.1
 [0.16.0]: https://github.com/mikeparcewski/wicked-interactive/compare/v0.15.1...v0.16.0
