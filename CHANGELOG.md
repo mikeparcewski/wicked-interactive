@@ -8,6 +8,7 @@ All notable changes to `wicked-interactive`. Versions follow [SemVer](https://se
 - Creating a document accepts an optional `artifact_kind` (a lowercase editor identifier, validated on create) that is stored in the manifest and returned when listing documents, separate from the export style.
 
 ### Fixed
+- Chrome uses a temporary profile for each PDF export, skips first-run prompts and requests a mock keychain on macOS. If the profile cannot be removed, the service logs a warning and preserves the print result.
 - Replies to a submitted edit now carry its `correlation_id`, including when the document has moved on (`head_moved`), so a client can match each reply to its edit. `feedback_receipt: true` in a reply, and in `GET /api/versions`, says this is supported. It does not mean the edit was saved, so a client still needs a timeout.
 
 ## [0.17.0] — 2026-11-25

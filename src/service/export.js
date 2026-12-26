@@ -13,6 +13,8 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, realpathSync } from "node:fs";
 import { join, dirname, resolve, basename, relative, isAbsolute, sep, delimiter } from "node:path";
 import { spawn } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createServer as createHttpServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import * as cheerio from "cheerio";
@@ -830,8 +832,8 @@ export function findChrome(override) {
 }
 
 /**
- * Playwright renderers share the PDF export's Chromium discovery and launch flags. `sandbox: true` keeps
- * Chromium's process sandbox on (the theme check, theme-effect.js); the default is the export's flags.
+ * Playwright renderers share Chromium discovery with PDF export. The print process has
+ * its own profile and startup flags. The theme check keeps the Chromium sandbox on.
  */
 export async function launchRenderBrowser({ importPlaywright = () => import("playwright"), chromePath, sandbox = false } = {}) {
   const { chromium } = await importPlaywright();
@@ -849,6 +851,21 @@ export async function launchRenderBrowser({ importPlaywright = () => import("pla
   }
 }
 
+// Keep cleanup separate from the print outcome. A browser may hold a profile lock
+// briefly after it exits, especially on Windows. Never log profile paths or file names.
+export async function withPdfProfile(render, remove = rm) {
+  const profile = await mkdtemp(join(tmpdir(), "wicked-pdf-"));
+  try {
+    return await render(profile);
+  } finally {
+    try {
+      await remove(profile, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+    } catch {
+      console.warn("PDF export could not remove its temporary Chrome profile. Temporary files may remain.");
+    }
+  }
+}
+
 /**
  * Default PDF renderer: ASYNC headless Chrome --print-to-pdf over the self-contained HTML.
  * Uses `spawn` (not spawnSync) so a multi-second render never blocks the Node event loop /
@@ -859,35 +876,39 @@ export async function launchRenderBrowser({ importPlaywright = () => import("pla
  * `--print-to-pdf` automatically, so the flags stay minimal and backward-compatible.
  * Backgrounds survive via the injected `print-color-adjust:exact` (CSS), not a CLI flag: new
  * headless has no `--print-background` switch, so we deliberately drive that from the @media
- * print baseline instead. The opts are accepted so a caller can tune behavior, but the
- * defaults reproduce the prior command exactly:
+ * print baseline instead. The print command uses a fresh profile and skips first-run prompts.
+ * Callers can adjust these options:
  *  - `noHeaderFooter` (default true): suppress Chrome's date/url header & footer.
  *  - extra `args`: appended verbatim for forward compatibility (e.g. custom flags).
  * Existing callers pass only `{ chromePath }`; the signature/defaults are unchanged.
  * @returns {Promise<void>}
  */
-export function chromeRenderer(htmlPath, pdfPath, opts = {}) {
+export async function chromeRenderer(htmlPath, pdfPath, opts = {}) {
   const { chromePath, noHeaderFooter = true, args = [] } = opts;
   const chrome = findChrome(chromePath);
   if (!chrome) throw new Error("no Chrome/Chromium found for PDF render (set WI_CHROME)");
-  const flags = ["--headless=new", "--disable-gpu", "--no-sandbox"];
+  const flags = ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check"];
+  // A daemon must not block on an interactive macOS keychain prompt.
+  if (process.platform === "darwin") flags.push("--use-mock-keychain", "--password-store=basic");
   if (noHeaderFooter) flags.push("--no-pdf-header-footer");
-  return serveOnce(htmlPath, (url) => new Promise((resolveP, reject) => {
-    flags.push(...args, `--print-to-pdf=${pdfPath}`, url);
-    // ignore stdout (unread + full → deadlock); pipe stderr only; guard the stderr stream.
-    const child = spawn(chrome, flags, { timeout: 60000, stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    child.stderr?.on("data", (d) => { stderr += d; });
-    child.stderr?.on("error", () => {});
-    child.on("error", reject);
-    child.on("close", (code, signal) => {
-      if (code !== 0 || !existsSync(pdfPath)) {
-        reject(new Error(`chrome PDF render failed (${signal ? `signal ${signal}` : `status ${code}`}): ${stderr.slice(0, 300)}`));
-      } else {
-        resolveP();
-      }
-    });
-  }));
+  // A shared Chrome profile can hand the request to an existing browser and exit without printing.
+  return withPdfProfile((profile) =>
+    serveOnce(htmlPath, (url) => new Promise((resolveP, reject) => {
+      flags.push(...args, `--user-data-dir=${profile}`, `--print-to-pdf=${pdfPath}`, url);
+      // ignore stdout (unread + full → deadlock); pipe stderr only; guard the stderr stream.
+      const child = spawn(chrome, flags, { timeout: 60000, stdio: ["ignore", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr?.on("data", (d) => { stderr += d; });
+      child.stderr?.on("error", () => {});
+      child.on("error", reject);
+      child.on("close", (code, signal) => {
+        if (code !== 0 || !existsSync(pdfPath)) {
+          reject(new Error(`chrome PDF render failed (${signal ? `signal ${signal}` : `status ${code}`}): ${stderr.slice(0, 300)}`));
+        } else {
+          resolveP();
+        }
+      });
+    })));
 }
 
 /**
