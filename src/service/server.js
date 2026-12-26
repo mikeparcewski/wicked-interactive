@@ -449,9 +449,11 @@ export function createServer({ dir, documentId = "doc", emit = () => {}, feedbac
     if (!["html", "pdf", "pptx"].includes(format)) return res.status(400).json({ error: "format must be html, pdf, or pptx" });
     // Strict offline mode (#288): embed everything or refuse with the list of what is not.
     const offline = req.body?.offline === true;
+    // A PDF render contacts no host unless the request says so; `offline` wins over it.
+    const allowRemote = req.body?.allow_remote === true;
     try {
       // PPTX is built natively from the markup's text and shapes: it carries no linked resources.
-      const result = format === "pdf" ? await exportPdf(dir, version, undefined, { offline })
+      const result = format === "pdf" ? await exportPdf(dir, version, undefined, { offline, allowRemote })
         : format === "pptx" ? { ...(await exportPptx(dir, version)), dependencies: emptyReceipt() }
         : exportHtml(dir, version, undefined, { offline });
       const file = basename(result.path);
@@ -466,6 +468,8 @@ export function createServer({ dir, documentId = "doc", emit = () => {}, feedbac
         layout: result.layout ?? (format === "pptx" ? "deck" : undefined),
         layout_source: result.layout_source ?? (format === "pptx" ? "format: pptx" : undefined),
         page_size: result.page_size ?? null, pages: result.pages ?? null,
+        // How many remote items a PDF was printed without, so a reviewer knows an image is missing on purpose.
+        ...(format === "pdf" ? { remote_blocked: result.dependencies.remote.filter((r) => r.blocked).length } : {}),
       };
       emit("wicked.interactive.export.generated", { version, format, path: result.path, file, download, ...report });
       res.json({ format, ...result, file, download });

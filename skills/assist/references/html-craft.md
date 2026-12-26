@@ -35,11 +35,12 @@ A base theme (`src/themes/*.json`) is injected as element-level CSS variables, s
 Exports embed the document's own local assets into a single file (HTML/PDF). Only files inside
 the document folder (or a root the operator approved with `WI_EXPORT_ASSET_ROOTS`) are read: a
 `../` path, an absolute path elsewhere or a symlink pointing out is dropped and reported. Remote
-(`https:`) resources stay links, and the export's `dependencies` receipt lists them. So:
+(`https:`) resources stay links in the HTML export, a PDF export leaves them out unless the request
+sets `"allow_remote": true`, and the export's `dependencies` receipt lists them. So:
 
 - **Prefer inline SVG, data-URI images, or files saved inside the document folder.** An https
-  image works but keeps the export online-only, and strict offline export (`"offline": true`)
-  refuses it. (See image sourcing below.)
+  image needs the network in an HTML export and is missing from a default PDF, and strict offline
+  export (`"offline": true`) refuses it. (See image sourcing below.)
 - **No external runtime JS** for core content — the document must render correctly as static
   HTML opened straight from disk. Interactivity that matters should survive without a server.
 - **Avoid web-font CDNs** for anything load-bearing; the theme's font stack uses system/Office
@@ -48,8 +49,9 @@ the document folder (or a root the operator approved with `WI_EXPORT_ASSET_ROOTS
 ## Image sourcing
 
 - **Real assets the user gave you** (from attached sources) win — use their actual charts/logos.
-- **Stock**: a relevant Unsplash image by URL is fine for a hero/background; pick by subject,
-  not decoration, and keep it subordinate to the message.
+- **Stock**: for a hero/background, download a relevant Unsplash image into the document folder and
+  reference it by relative path. A remote URL is left out of the default PDF. Pick by subject, not
+  decoration, and keep it subordinate to the message.
 - **Diagrams**: prefer inline SVG you author over a raster — it scales, themes, and exports
   crisply. A simple flow/box diagram in SVG beats a fuzzy screenshot.
 - **Never** hotlink something that needs auth or will rot; if it must persist, it must be

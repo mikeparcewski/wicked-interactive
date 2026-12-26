@@ -10,7 +10,7 @@
 //       absorbed prezzie export pipeline used — ADR-0020). Print rules are injected into the
 //       PDF-prep copy ONLY, and page geometry only for a document that DECLARES itself a deck.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, realpathSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, statSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { join, dirname, resolve, basename, relative, isAbsolute, sep, delimiter } from "node:path";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -459,8 +459,8 @@ export function decorateForExport(html, { style = null, withLayout = false } = {
 //
 // Document HTML is model-generated or imported, so every asset reference in it is untrusted. One
 // resolver decides each reference:
-//  - remote (http:, https:, protocol-relative): never fetched; left as authored and listed in
-//    the receipt's `remote`.
+//  - remote (http:, https:, protocol-relative): never fetched here; left as authored and listed in
+//    the receipt's `remote`. The PDF render refuses them too, unless asked (see BLOCK_CSP).
 //  - local path: resolved against the referencing file, then canonicalized with realpath (so a
 //    symlink is judged by where it points) and embedded ONLY when that real path sits under the
 //    document's own real root or a root the operator approved in WI_EXPORT_ASSET_ROOTS. A `../`
@@ -700,6 +700,56 @@ function inlineForExport(dir, version, { offline = false, assetRoots } = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// The PDF render's network block. A page can ask for a host in ways the inliner never sees (a script,
+// a nested frame, WebRTC), and Chrome makes requests of its own, so two layers apply:
+//  - BLOCK_CSP stops the page's own loads before they start and reports each one, which is how the
+//    receipt can name them. Embedded (data:, blob:, inline) content still loads.
+//  - Chrome's only proxy is the server that holds the print copy, which forwards nothing. That covers
+//    navigations, preconnects and Chrome's background requests. Name lookups and direct UDP are off.
+// KEEP_PAGE cancels a navigation away, so the document is what gets printed; its refused fetch is what
+// makes the policy report the destination. A form submission is stopped earlier, before it starts: Chrome
+// never finishes loading (so never prints) a page that submitted a form while it was still being parsed.
+// ---------------------------------------------------------------------------
+
+const BLOCK_CSP = "default-src data: blob: 'unsafe-inline' 'unsafe-eval'; report-uri ";
+const KEEP_PAGE = `<script>{
+  const name = (url) => { try { fetch(new URL(url, document.baseURI)).catch(() => {}); } catch { /* not a URL */ } };
+  const formUrl = (form, by) => by?.getAttribute("formaction") ?? form.getAttribute("action") ?? "";
+  navigation.addEventListener("navigate", (e) => { if (e.destination.sameDocument) return; e.preventDefault(); name(e.destination.url); });
+  HTMLFormElement.prototype.submit = function () { if (this.isConnected) name(formUrl(this)); };
+  addEventListener("submit", (e) => {
+    const how = e.submitter?.getAttribute("formmethod") ?? e.target.getAttribute("method");
+    if (e.defaultPrevented || how?.toLowerCase() === "dialog") return;
+    e.preventDefault();
+    name(formUrl(e.target, e.submitter));
+  });
+}</script>`;
+const blockFlags = (origin) => [
+  `--proxy-server=${origin}`, "--proxy-bypass-list=<-loopback>", // loopback goes through the proxy too
+  "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+  "--webrtc-ip-handling-policy=disable_non_proxied_udp", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+  "--disable-background-networking",
+];
+const MAX_BLOCKED = 200; // a page chooses how many URLs it asks for: bound what one export records
+
+/** An absolute form for comparing an authored reference with the URL Chrome reports. */
+const comparable = (ref) => {
+  try { const u = new URL(ref, "http://relative.invalid"); u.hash = ""; return u.href; } catch { return String(ref); }
+};
+
+/** The receipt of a render that loaded nothing remote: authored references and render-time ones, all `blocked`. */
+function blockedReceipt(dependencies, blocked = []) {
+  const remote = dependencies.remote.map((r) => ({ ...r, blocked: true }));
+  const named = new Set(remote.map((r) => comparable(r.ref)));
+  for (const ref of blocked) {
+    if (named.has(comparable(ref))) continue;
+    named.add(comparable(ref));
+    remote.push({ ref, kind: "runtime", remedy: REMEDY.remote, blocked: true });
+  }
+  return { ...dependencies, remote, self_contained: dependencies.self_contained && remote.length === 0 };
+}
+
+// ---------------------------------------------------------------------------
 // PDF inspection — what the export actually produced (F-050 rule 4).
 // ---------------------------------------------------------------------------
 
@@ -880,11 +930,11 @@ export async function withPdfProfile(render, remove = rm) {
  * Callers can adjust these options:
  *  - `noHeaderFooter` (default true): suppress Chrome's date/url header & footer.
  *  - extra `args`: appended verbatim for forward compatibility (e.g. custom flags).
- * Existing callers pass only `{ chromePath }`; the signature/defaults are unchanged.
- * @returns {Promise<void>}
+ *  - `allowRemote` (default false): let the page and Chrome use the network.
+ * @returns {Promise<{ blocked: string[] }>} the URLs the page asked for and did not get
  */
 export async function chromeRenderer(htmlPath, pdfPath, opts = {}) {
-  const { chromePath, noHeaderFooter = true, args = [] } = opts;
+  const { chromePath, noHeaderFooter = true, args = [], allowRemote = false } = opts;
   const chrome = findChrome(chromePath);
   if (!chrome) throw new Error("no Chrome/Chromium found for PDF render (set WI_CHROME)");
   const flags = ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check"];
@@ -893,7 +943,8 @@ export async function chromeRenderer(htmlPath, pdfPath, opts = {}) {
   if (noHeaderFooter) flags.push("--no-pdf-header-footer");
   // A shared Chrome profile can hand the request to an existing browser and exit without printing.
   return withPdfProfile((profile) =>
-    serveOnce(htmlPath, (url) => new Promise((resolveP, reject) => {
+    serveOnce(htmlPath, { allowRemote }, (url, blocked) => new Promise((resolveP, reject) => {
+      if (!allowRemote) flags.push(...blockFlags(new URL(url).origin));
       flags.push(...args, `--user-data-dir=${profile}`, `--print-to-pdf=${pdfPath}`, url);
       // ignore stdout (unread + full → deadlock); pipe stderr only; guard the stderr stream.
       const child = spawn(chrome, flags, { timeout: 60000, stdio: ["ignore", "ignore", "pipe"] });
@@ -903,31 +954,59 @@ export async function chromeRenderer(htmlPath, pdfPath, opts = {}) {
       child.on("error", reject);
       child.on("close", (code, signal) => {
         if (code !== 0 || !existsSync(pdfPath)) {
-          reject(new Error(`chrome PDF render failed (${signal ? `signal ${signal}` : `status ${code}`}): ${stderr.slice(0, 300)}`));
+          reject(new Error(child.killed ? "chrome PDF render timed out after 60 s: the page never finished loading"
+            : `chrome PDF render failed (${signal ? `signal ${signal}` : `status ${code}`}): ${stderr.slice(0, 300)}`));
         } else {
-          resolveP();
+          resolveP({ blocked: [...blocked] });
         }
       });
     })));
 }
 
+/** Read one CSP violation report; keep the URL when it names another host. */
+function collectReport(req, res, origin, blocked) {
+  let text = "";
+  req.on("data", (d) => { if (text.length < 65536) text += d; });
+  req.on("end", () => {
+    res.statusCode = 204;
+    res.end();
+    try {
+      const url = JSON.parse(text)["csp-report"]["blocked-uri"];
+      if (/^(https?|wss?):\/\//i.test(url) && !url.startsWith(`${origin}/`) && blocked.size < MAX_BLOCKED) blocked.add(url);
+    } catch { /* not a report */ }
+  });
+}
+
 /**
- * Serve ONE file on a loopback port for the life of `fn(url)` (#287). The renderer never opens the
+ * Serve ONE file on a loopback port for the life of `fn(url, blocked)` (#287). The renderer never opens the
  * PDF-prep copy from file://, where a page may load or navigate to any local file: from an http
  * origin Chrome refuses file: subresources and file: navigations alike. The URL path is a random
  * token; every other path is a 404, so a leftover relative reference reaches nothing.
+ * Without `allowRemote` it is also Chrome's proxy, and collects the page's refused loads in `blocked`.
  */
-async function serveOnce(filePath, fn) {
+async function serveOnce(filePath, { allowRemote }, fn) {
   const token = `/${randomUUID()}.html`;
-  const body = readFileSync(filePath); // read up front: a throw here rejects the export, never the process
+  const reports = `/${randomUUID()}`;
+  const blocked = new Set();
+  const page = readFileSync(filePath, "utf-8"); // read up front: a throw here rejects the export, never the process
+  const body = allowRemote ? page : page.replace(/<head(?:\s[^>]*)?>/i, (head) => head + KEEP_PAGE);
+  let origin;
   const server = createHttpServer((req, res) => {
-    if (req.url !== token) { res.statusCode = 404; res.end(); return; }
+    // A proxied request names its full URL; this server's own is the only one answered.
+    const path = req.url.startsWith(`${origin}/`) ? req.url.slice(origin.length) : req.url;
+    if (!path.startsWith("/")) { res.statusCode = 403; res.end(); return; }
+    if (path === reports && req.method === "POST") return collectReport(req, res, origin, blocked);
+    if (path !== token) { res.statusCode = 404; res.end(); return; }
     res.setHeader("Content-Type", "text/html; charset=utf-8");
+    if (!allowRemote) res.setHeader("Content-Security-Policy", `${BLOCK_CSP}${origin}${reports}`);
     res.end(body);
   });
+  // No tunnel is ever opened. Without a listener Node closes the connection; this one answers first.
+  server.on("connect", (_req, socket) => { socket.on("error", () => {}); socket.end("HTTP/1.1 403 Forbidden\r\n\r\n"); });
   await new Promise((r, j) => { server.once("error", j); server.listen(0, "127.0.0.1", r); });
+  origin = `http://127.0.0.1:${server.address().port}`;
   try {
-    return await fn(`http://127.0.0.1:${server.address().port}${token}`);
+    return await fn(`${origin}${token}`, blocked);
   } finally {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(() => r()));
@@ -939,16 +1018,29 @@ async function serveOnce(filePath, fn) {
  * rules scoped by layout), renders it, then inspects the result so the caller can report what
  * was produced. `renderer(htmlPath, pdfPath, opts)` is injectable (tests pass a fake). Async —
  * awaits the render so it never blocks the loop (issue #18); `await` tolerates a sync fake's return.
+ * The render contacts no host unless `allowRemote` is true and `offline` is not; the receipt marks
+ * each remote reference it was refused `blocked: true`.
  * @returns {Promise<{ path: string, layout: string, layout_source: string, page_size: string|null,
  *                     page_size_pt: {width:number,height:number}|null, pages: number|null }>}
  */
-export async function exportPdf(dir, version, outPath, { renderer = chromeRenderer, chromePath, renderOpts = {}, offline = false, assetRoots } = {}) {
-  const { html: inlined, dependencies } = inlineForExport(dir, version, { offline, assetRoots });
+export async function exportPdf(dir, version, outPath, { renderer = chromeRenderer, chromePath, renderOpts = {}, offline = false, allowRemote = false, assetRoots } = {}) {
+  const { html: inlined, dependencies: authored } = inlineForExport(dir, version, { offline, assetRoots });
   const { html, layout } = decorateForExport(inlined, { style: recordedStyle(dir), withLayout: true });
   const htmlPath = join(exportsDir(dir), `export_v${version}.pdf.html`);
   writeFileSync(htmlPath, html);
   const path = outPath || join(exportsDir(dir), `${downloadBase(dir, version)}.pdf`);
-  await renderer(htmlPath, path, { chromePath, ...renderOpts });
+  const remoteAllowed = allowRemote && !offline;
+  // Rendered beside the target and renamed when accepted: a refused or failed render keeps the earlier file.
+  const part = `${path}.${randomUUID()}.part`;
+  let dependencies;
+  try {
+    const rendered = await renderer(htmlPath, part, { chromePath, ...renderOpts, allowRemote: remoteAllowed });
+    dependencies = remoteAllowed ? authored : blockedReceipt(authored, rendered?.blocked);
+    if (offline && !dependencies.self_contained) throw new ExportNotOfflineError(dependencies);
+    renameSync(part, path);
+  } finally {
+    rmSync(part, { force: true });
+  }
   // What the render ACTUALLY produced wins over what was declared (a fake renderer yields nulls).
   const produced = inspectPdf(path);
   return {

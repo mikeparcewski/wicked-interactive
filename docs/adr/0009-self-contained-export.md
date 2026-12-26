@@ -27,5 +27,11 @@ links. Every export returns a `dependencies` receipt (embedded / remote / unreso
 print copy from a one-file loopback http origin instead of `file://`, so the page cannot load or
 navigate to local files.
 
+**Amended 2026-12-25:** the PDF render contacts no host unless the request sets
+`"allow_remote": true`. A content policy on the print copy refuses the page's own loads and reports
+them for the receipt (`blocked: true`). Chrome's only proxy is the loopback server that holds the
+print copy, and it forwards nothing, which covers navigations and Chrome's background requests.
+`"offline": true` wins over `allow_remote`.
+
 **Tag sites:** `src/service/export.js:1`, `src/service/server.js:132`,
 `src/service/events.js:56`.

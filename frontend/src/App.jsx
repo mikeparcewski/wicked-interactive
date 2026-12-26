@@ -12,6 +12,8 @@ import DemoStoryboard from "./components/DemoStoryboard.jsx";
 import ThemeFromUrlModal from "./components/ThemeFromUrlModal.jsx";
 import InstallGate from "./components/InstallGate.jsx";
 import { useSse } from "./hooks/useSse.js";
+import { leftOut } from "./lib/exportReport.js";
+import { ExportGap } from "./components/ExportGap.jsx";
 import { docUrl, getVersions, postFork, postExport, getConversation, listDocs, createDoc, postDemoGif, getPreflight, getSources, getDocActivity, emitFeedback, emitChat, emitAnswer, emitSourceAttached, emitSourceRemoved, emitDemoRecord, emitThemeFromUrl, emitThemeFromFile, emitReviewRequested, emitStatusRequested, getProjects } from "./lib/api.js";
 import { getCurrentDoc, navigateToDoc, eventsUrl, apiPath } from "./lib/apiPath.js";
 import { buildItem } from "./lib/feedbackStore.js";
@@ -24,6 +26,7 @@ export default function App() {
   const [hovered, setHovered] = useState(null);
   const [rects, setRects] = useState({});
   const [status, setStatus] = useState(null);
+  const [exportGap, setExportGap] = useState(null);      // { version, refs, text } — what the last PDF left out
   const [processing, setProcessing] = useState(false);
   const [procMsg, setProcMsg] = useState("");
   const [question, setQuestion] = useState(null);
@@ -491,15 +494,18 @@ export default function App() {
     try { await postFork(version); } catch (e) { setStatus({ kind: "error", text: e.message }); }
   }
 
-  async function exportAs(format) {
-    if (viewing == null) return;
-    setStatus({ kind: "ok", text: `Exporting v${viewing} as ${format.toUpperCase()}…` });
+  async function exportAs(format, { version = viewing, allowRemote = false } = {}) {
+    if (version == null) return;
+    setExportGap(null);
+    setStatus({ kind: "ok", text: `Exporting v${version} as ${format.toUpperCase()}…` });
     try {
-      const { file, download } = await postExport(viewing, format);
+      const { file, download, dependencies } = await postExport(version, format, { allowRemote });
       // POST creates the file server-side; we then hit GET <download> via a hidden <a download>
       // so the browser saves it. Without this step the file sits in /tmp on the server and
       // never reaches the user.
       if (download) triggerDownload(download, file);
+      const gap = leftOut(dependencies);
+      if (gap) setExportGap({ version, ...gap });
       setStatus({ kind: "ok", text: `Downloaded ${file}` });
     } catch (e) {
       setStatus({ kind: "error", text: e.message });
@@ -740,6 +746,10 @@ export default function App() {
       </header>
 
         <main className="wi-canvas" ref={canvasRef}>
+        {exportGap && currentDoc && (
+          <ExportGap gap={exportGap} onClose={() => setExportGap(null)}
+            onAllow={() => exportAs("pdf", { version: exportGap.version, allowRemote: true })} />
+        )}
         {!currentDoc && !showWizard && (
           <div className="wi-blank">
             <span className="wi-blank__icon" aria-hidden="true">
