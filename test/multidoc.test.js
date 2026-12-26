@@ -50,6 +50,28 @@ test("POST /api/docs creates a doc + GET lists it + per-doc route works", async 
   } finally { await cleanup(); }
 });
 
+test("custom editor kind survives document creation and listing separately from export style", async () => {
+  const { base, cleanup } = await boot();
+  try {
+    const create = (body) => fetch(`${base}/api/docs`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ html: '<main data-wid="checklist">[]</main>', ...body }),
+    });
+    const complete = await create({ name: "custom-editor", style: "doc", artifact_kind: "workshop-checklist" });
+    assert.equal(complete.status, 200);
+    assert.equal((await complete.json()).artifact_kind, "workshop-checklist");
+    assert.equal((await create({ name: "invalid-kind", artifact_kind: "../invalid" })).status, 400);
+    assert.equal((await create({ name: "plain-doc", style: "ppt" })).status, 200);
+    const docs = await (await fetch(`${base}/api/docs`)).json();
+    assert.deepEqual(docs.map(({ name, style, artifact_kind }) => ({ name, style, artifact_kind })).sort((a, b) => a.name.localeCompare(b.name)), [
+      { name: "custom-editor", style: "doc", artifact_kind: "workshop-checklist" },
+      { name: "plain-doc", style: "ppt", artifact_kind: undefined },
+    ]);
+    const manifest = await (await fetch(`${base}/d/custom-editor/api/versions`)).json();
+    assert.equal(manifest.artifact_kind, "workshop-checklist");
+  } finally { await cleanup(); }
+});
+
 test("POST /api/docs slugifies a long name by cutting to 64 THEN stripping edge hyphens — never a trailing `-` (#212)", async () => {
   const { base, cleanup } = await boot();
   try {

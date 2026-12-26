@@ -820,6 +820,7 @@ const DEMO_STATUS_FILE = "demo-status.json";
 // ---------------------------------------------------------------------------
 
 const DOC_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/; // slug-safe, no path separators
+const ARTIFACT_KIND = /^[a-z][a-z0-9-]{1,40}$/; // Studio editor manifest kind
 // Outbox marker for doc.retired (#198): written alongside the tombstone, cleared after a
 // confirmed emit. A surviving marker means the emit never landed; re-emit on repeat DELETE
 // or boot so crew's ledger sweep never silently misses a retirement.
@@ -1023,7 +1024,9 @@ export function createMultiServer({ root, frontendDir, standalone = standaloneDe
         if (manifestRetired(m) && !includeRetired) continue;
         const last = m.versions[m.versions.length - 1] || {};
         out.push({
-          name, kind: m.kind || "doc", ...(m.style ? { style: m.style } : {}), head: m.head, versions: m.versions.length, updated_at: last.created_at || null,
+          name, kind: m.kind || "doc", ...(m.style ? { style: m.style } : {}),
+          ...(typeof m.artifact_kind === "string" && ARTIFACT_KIND.test(m.artifact_kind) ? { artifact_kind: m.artifact_kind } : {}),
+          head: m.head, versions: m.versions.length, updated_at: last.created_at || null,
           ...(manifestRetired(m) ? { retired: true, retired_at: m.retired_at } : {}),
         });
       } catch { /* skip malformed */ }
@@ -1433,6 +1436,10 @@ export function createMultiServer({ root, frontendDir, standalone = standaloneDe
     const brief = String(req.body?.brief ?? "").trim();
     const demoUrl = String(req.body?.url ?? "").trim();
     const style = ["web", "ppt", "brochure", "doc"].includes(req.body?.style) ? req.body.style : null;
+    const artifactKind = req.body?.artifact_kind;
+    if (artifactKind !== undefined && (isDemo || typeof artifactKind !== "string" || !ARTIFACT_KIND.test(artifactKind))) {
+      return res.status(400).json({ error: "artifact_kind must name an editor kind on an ordinary document" });
+    }
     const name = DOC_NAME.test(raw) ? raw : slugify(raw);
     if (!name || !DOC_NAME.test(name)) return res.status(400).json({ error: "valid name required (lowercase letters, digits, hyphens; up to 64 chars)" });
     if (isExistingDoc(name)) {
@@ -1514,7 +1521,7 @@ export function createMultiServer({ root, frontendDir, standalone = standaloneDe
       const bound = bindProject ? await bindProject(dir, name) : null;
       // The requested output format is recorded on the manifest (F-050): the exporter reads it
       // so a brochure / doc / web page is never paginated as a slide deck, and a ppt IS one.
-      initWorkspace(dir, html, { style });
+      initWorkspace(dir, html, { style, artifactKind });
       await mountDoc(name);
       // Seed the original ask as the first conversation entry — the durable "intent" the Intent
       // review (semantic-reviewer) checks the current version against. Best-effort.
@@ -1523,7 +1530,7 @@ export function createMultiServer({ root, frontendDir, standalone = standaloneDe
       await emitEvent("wicked.interactive.doc.created",
         { document_id: name, kind: docKind, ...(fromSource ? { source_paths: sourcePaths, brief } : {}), ...(style ? { style } : {}), ...(bound ?? {}) },
         { producer: PRODUCERS.SERVICE });
-      res.json({ name, head: 0, ...(fromSource ? { generating: true } : {}), ...(bound ?? {}) });
+      res.json({ name, head: 0, ...(artifactKind ? { artifact_kind: artifactKind } : {}), ...(fromSource ? { generating: true } : {}), ...(bound ?? {}) });
     } catch (e) {
       res.status(400).json({ error: e.message });
     }

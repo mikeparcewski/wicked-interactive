@@ -29,10 +29,11 @@ const now = () => new Date().toISOString();
  * `style`) — a creation-time fact like `kind`, recorded once so the exporter can honour it
  * (F-050: a brochure is never paginated as a slide deck). Omitted when none was requested.
  */
-export function initManifest(htmlFile = "_v0.html", { kind, style } = {}) {
+export function initManifest(htmlFile = "_v0.html", { kind, style, artifactKind } = {}) {
   return {
     ...(kind && kind !== "doc" ? { kind } : {}),
     ...(typeof style === "string" && style ? { style } : {}),
+    ...(artifactKind ? { artifact_kind: artifactKind } : {}),
     head: 0,
     versions: [{ version: 0, parent: null, feedback_file: null, html_file: htmlFile, created_at: now() }],
   };
