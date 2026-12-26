@@ -1034,7 +1034,7 @@ export async function exportPdf(dir, version, outPath, { renderer = chromeRender
   const part = `${path}.${randomUUID()}.part`;
   let dependencies;
   try {
-    const rendered = await renderer(htmlPath, part, { chromePath, allowRemote: remoteAllowed, ...renderOpts });
+    const rendered = await renderer(htmlPath, part, { chromePath, ...renderOpts, allowRemote: remoteAllowed });
     dependencies = remoteAllowed ? authored : blockedReceipt(authored, rendered?.blocked);
     if (offline && !dependencies.self_contained) throw new ExportNotOfflineError(dependencies);
     renameSync(part, path);

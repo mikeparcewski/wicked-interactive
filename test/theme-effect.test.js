@@ -17,7 +17,7 @@ import { initWorkspace, loadManifest, readVersionHtml } from "../src/service/wor
 import { createServer } from "../src/service/server.js";
 import { resolveThemeTokens } from "../src/service/theme-source.js";
 import { launchRenderBrowser } from "../src/service/export.js";
-import { isResponsive, themeEffect, ThemeCheckUnavailable, ThemeCheckUnverifiable } from "../src/service/theme-effect.js";
+import { capture, isResponsive, themeEffect, ThemeCheckUnavailable, ThemeCheckUnverifiable } from "../src/service/theme-effect.js";
 import { DEFAULT_THEME } from "../src/core/theme.js";
 
 const PURPLE = resolveThemeTokens("midnight-purple");
@@ -193,6 +193,20 @@ test("a visible change lands one theme version; identical tokens and apply:false
   } finally { await stop(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("a screenshot Chrome could not take is tried once more; any other error, and a second one, stands", async () => {
+  const page = (...answers) => ({ calls: 0, async screenshot() { const a = answers[this.calls++]; if (a instanceof Error) throw a; return a; } });
+  const hiccup = () => new Error("page.screenshot: Protocol error (Page.captureScreenshot): Unable to capture screenshot");
+  const once = page(hiccup(), "pixels");
+  assert.equal(await capture(once, {}), "pixels");
+  assert.equal(once.calls, 2);
+  const twice = page(hiccup(), hiccup(), "pixels");
+  await assert.rejects(capture(twice, {}), /Unable to capture screenshot/);
+  assert.equal(twice.calls, 2);
+  const closed = page(new Error("Target page, context or browser has been closed"), "pixels");
+  await assert.rejects(capture(closed, {}), /has been closed/);
+  assert.equal(closed.calls, 1);
+});
+
 // ── Part 2: the real render ──────────────────────────────────────────────────────────────────────────
 
 let browserProblem = null;
@@ -217,7 +231,7 @@ async function look(html) {
       // The whole page, as an explicit clip (a plain full-page capture of a page wider than a phone's viewport can fail
       // in headless Chrome: "Unable to capture screenshot").
       const { width, height } = await page.evaluate(() => ({ width: document.documentElement.scrollWidth, height: document.documentElement.scrollHeight }));
-      shots.push((await page.screenshot({ fullPage: true, animations: "disabled", clip: { x: 0, y: 0, width, height: Math.min(height, 12000) } })).toString("base64"));
+      shots.push((await capture(page, { fullPage: true, animations: "disabled", clip: { x: 0, y: 0, width, height: Math.min(height, 12000) } })).toString("base64"));
       colours ??= await page.evaluate(() => {
         const cs = (sel) => { const el = document.querySelector(sel); return el ? getComputedStyle(el) : null; };
         const box = cs("section") ?? cs("main");
@@ -234,7 +248,10 @@ async function restyle(html, style) {
   const dir = workspace(html, style);
   const { put, stop } = await serve(dir);
   try {
-    const body = await (await put({ tokens: PURPLE, apply: true })).json();
+    const res = await put({ tokens: PURPLE, apply: true });
+    const body = await res.json();
+    // A refused restyle (503 past its deadline on a busy machine) has no version: name it here, not as a missing file.
+    assert.ok(res.ok && (body.version === null || Number.isInteger(body.version)), `restyle answered ${res.status}: ${JSON.stringify(body).slice(0, 300)}`);
     const parent = await look(readVersionHtml(dir, 0));
     const after = body.version === null ? null : await look(readVersionHtml(dir, body.version));
     if (after !== null) assert.notDeepEqual(after.shots, parent.shots, "a restyled version must render differently from the one it restyled");
