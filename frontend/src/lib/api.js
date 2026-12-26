@@ -85,7 +85,9 @@ export async function browseFs(path) {
 
 // --- Synchronous artifact commands (doc-prefixed; each also emits its fact server-side) ---
 export const postFork = (from) => jpost("/api/fork", { from });
-export const postExport = (version, format) => jpost("/api/export", { version, format });
+// `allowRemote` lets a PDF export load remote content; without it the service contacts no host.
+export const postExport = (version, format, { allowRemote = false } = {}) =>
+  jpost("/api/export", { version, format, ...(allowRemote ? { allow_remote: true } : {}) });
 // Convert a recorded version's video to an embeddable animated GIF (cached server-side).
 export const postDemoGif = (version) => jpost("/api/demo/gif", { version });
 

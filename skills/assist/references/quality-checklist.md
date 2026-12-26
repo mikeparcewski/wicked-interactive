@@ -55,6 +55,8 @@ improve on the next pass. Don't block a user's edit on a knowledge miss or a sty
   `--print-to-pdf` render. **(FAIL** if a deck's columns collapse in PDF).
 - **One idea fits one screen** — declared deck slides are clipped to `100vh`, not paginated, so
   overflow is lost. Split it. **(WARN)**
+- **No core visual is remote** — heroes, charts and logos are inline or files in the document folder.
+  A default PDF is printed without anything referenced by `https:` URL. **(FAIL)**
 - **No reliance on shadows or gradient-clipped text for meaning** — both are neutralized in print.
   **(WARN)**
 

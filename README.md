@@ -53,22 +53,34 @@ document's `exports/` folder and answers with a `download` URL. What it embeds, 
   approved with `WI_EXPORT_ASSET_ROOTS` (absolute paths, separated like `PATH`). A `../` escape, an
   absolute path elsewhere, a symlink pointing out, a missing file or a `file:` URL is not read: it
   is dropped from the output and reported.
-- **Remote resources are never fetched.** `http(s):` and protocol-relative references stay as
-  authored, so the exported file still needs the network for them.
+- **Remote resources are not embedded.** An HTML export keeps `http(s):` and protocol-relative
+  references as authored, so the exported file still needs the network for them. Writing an HTML or
+  PPTX file contacts no host.
+- **A PDF export contacts no host unless you ask.** By default the PDF is printed without remote
+  images, styles, fonts, scripts or frames, and Chrome's own background requests are refused too.
+  Each remote reference in the receipt then has `blocked: true`. Entries of kind `runtime` are URLs
+  the page asked for while it was being printed. Add `"allow_remote": true` to load remote content.
+  Use it only for a document you trust: its page can then reach any address this machine can,
+  including internal ones. `"offline": true` wins when both are set. The `export.generated` event
+  carries the number of blocked items as `remote_blocked`. The `--standalone` UI names the blocked
+  items after an export and offers to export again with remote content.
 - **Every export returns a dependency receipt** in `dependencies`:
-  `{ self_contained, embedded: [{ref, kind}], remote: [{ref, kind, remedy}], unresolved: [{ref, kind, reason, remedy}] }`.
+  `{ self_contained, embedded: [{ref, kind}], remote: [{ref, kind, remedy, blocked?}], unresolved: [{ref, kind, reason, remedy}] }`.
   `self_contained` is true only when nothing is remote or unresolved. PPTX is built natively
   from the markup and carries no linked resources, so its receipt is always empty. It needs no
   Python: the deck's top-level slides become slides (titles, paragraphs, list items, table rows and
   loose card text; `aside[data-notes-for]` becomes the speaker notes), in the exported version's theme.
 - **Strict offline mode:** add `"offline": true`. The export succeeds only when every resource is
   embedded; otherwise it answers `422 {code: "export_not_offline", dependencies}` listing each
-  remote or unresolved resource, and writes nothing.
+  remote or unresolved resource, and creates or replaces no export. A PDF is also refused when the
+  page asks for a host while it is being printed.
 - The PDF renderer opens its print copy from a one-file loopback `http://127.0.0.1` origin, never
   from `file://`, so neither a resource nor a navigation in the page can reach local files.
 
-The receipt covers what the markup and CSS reference. It cannot see a URL that a script builds at
-runtime, a CSS `image-set()` string, or markup inside an `<iframe srcdoc>`.
+For an HTML export, or a PDF made with `allow_remote`, the receipt covers what the markup and CSS
+reference. It cannot see a URL that a script builds at runtime, a CSS `image-set()` string, or markup
+inside an `<iframe srcdoc>`. A default PDF export refuses those as well, and names the ones Chrome
+reports before it finishes printing, up to 200.
 
 ## Video chapters and re-cuts
 
@@ -140,6 +152,7 @@ Checked against wicked-studio and wicked-crew `main` (2026-11-04):
 | Export HTML / PDF / PPTX | `POST /d/:doc/api/export` | Yes |
 | List and download exports | `GET /d/:doc/api/export`, `GET /d/:doc/api/export/file/:name` | Yes |
 | Export dependency receipt + strict offline | `dependencies`, `"offline": true` on export | No (API only) |
+| Load remote content in a PDF | `"allow_remote": true` on export | No (API only) |
 | Learn a theme from a page | `wicked.interactive.theme.requested` | Yes |
 | Read the learned theme | `GET /d/:doc/api/theme/learned` | Yes |
 | Edit / clear the learned theme | `PUT` / `DELETE /d/:doc/api/theme/learned` | No (API only) |

@@ -60,6 +60,10 @@
         "null"
       ],
       "description": "ADDITIVE (F-050): page count read from the produced PDF; null for html/pptx or when the PDF did not expose it."
+    },
+    "remote_blocked": {
+      "type": "integer",
+      "description": "ADDITIVE: how many remote items (images, styles, fonts, scripts or runtime requests) a PDF export left out because the request did not set `allow_remote`; the export response names them in `dependencies.remote`. Absent for html/pptx. Consumers that don't know the field ignore it."
     }
   },
   "additionalProperties": true

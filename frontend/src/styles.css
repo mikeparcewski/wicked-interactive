@@ -394,6 +394,15 @@ h1, h2, h3, h4, .wi-modal__title, .wi-logo__word, .wi-gate__title {
 .wi-status--error { color: #f2d4d7; background: rgba(157,79,86,.22); }
 .wi-status--error::before { background: var(--wi-danger); }
 
+/* What a PDF export left out — floats over the canvas, under the export buttons. */
+.wi-gap { position: absolute; top: 14px; right: 14px; z-index: 45; width: min(420px, calc(100% - 28px));
+  padding: 14px 16px; background: var(--wi-panel); color: var(--wi-ink); border: 1px solid var(--wi-line);
+  border-radius: var(--wi-r-lg); box-shadow: var(--wi-sh-3); font-size: var(--wi-text-sm); }
+.wi-gap p { margin: 0 0 12px; color: var(--wi-ink-soft); }
+.wi-gap__refs { margin: 8px 0; padding-left: 18px; max-height: 120px; overflow-y: auto; overflow-wrap: anywhere;
+  font-family: var(--wi-mono); font-size: 12px; }
+.wi-gap__actions { display: flex; justify-content: flex-end; gap: 8px; }
+
 /* ---- Canvas (Plane 0) — the document floats here as paper on the workspace ---- */
 .wi-canvas { grid-column: 2; grid-row: 2; position: relative; overflow: hidden; background: var(--wi-canvas-bg); }
 /* Faint recessed grid-floor behind the canvas — the wickedagile hero backdrop. */

@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, symlinkSync, chmodSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync, symlinkSync, chmodSync, readdirSync, copyFileSync } from "node:fs";
 import { join, basename, delimiter } from "node:path";
 import { tmpdir } from "node:os";
+import { createServer as createHttpServer } from "node:http";
+import { createSocket } from "node:dgram";
 import {
   inlineHtml, exportHtml, exportPdf, decorateForExport, finalizeHtml, isDeck, classifyLayout,
   collectGradientClipSelectors, inspectPdf, describePageSize, findChrome, chromeRenderer, withPdfProfile, DECK_PAGE_SIZE,
@@ -596,6 +598,7 @@ test("L3: the export response and the emitted export.generated payload validate 
     assert.equal(payload.layout_source, LAYOUT_SOURCES.documentStyle("brochure"));
     assert.equal(payload.page_size, "A4 portrait");
     assert.equal(payload.pages, null);
+    assert.ok(!("remote_blocked" in payload), "an HTML export blocks nothing");
     // ...and the checker itself catches a wrong shape.
     assert.ok(schemaViolations(schema, { ...payload, layout: "poster", pages: "2" }).length >= 2);
   } finally { ctrl.abort(); await svc.stop(); rmSync(root, { recursive: true, force: true }); }
@@ -902,4 +905,151 @@ test("#288 strict offline export: 422 with each unresolved resource, 200 when ev
     const pdf = await exportPdf(doc, 0, undefined, { renderer: fake, offline: true });
     assert.equal(pdf.dependencies.self_contained, true);
   } finally { await svc.stop(); rmSync(root, { recursive: true, force: true }); }
+});
+
+// ---------------------------------------------------------------------------
+// A PDF export contacts no host unless the request asks for remote content. The "remote host" is a
+// loopback listener on a free port, so a leak is a recorded hit and nothing leaves the machine.
+// ---------------------------------------------------------------------------
+
+async function remoteListener(t) {
+  const hits = [];
+  const web = createHttpServer((req, res) => { hits.push(req.url); res.setHeader("Access-Control-Allow-Origin", "*"); res.end("x"); });
+  web.on("connection", (socket) => socket.on("error", () => {}));
+  web.on("clientError", (_e, socket) => { hits.push("tls"); socket.destroy(); }); // an https:// attempt
+  const stun = createSocket("udp4");
+  stun.on("message", () => hits.push("udp"));
+  await new Promise((r) => web.listen(0, "127.0.0.1", r));
+  await new Promise((r) => stun.bind(0, "127.0.0.1", r));
+  t.after(() => { web.closeAllConnections(); web.close(); stun.close(); });
+  return { hits, port: web.address().port, udpPort: stun.address().port };
+}
+
+const FONT = "WickedSansA-Regular.woff2";
+const remotePage = ({ port, udpPort }) => `
+  <link rel="stylesheet" href="http://localhost:${port}/style.css">
+  <link rel="preconnect" href="http://127.0.0.1:${port}">
+  <style>.hero { background: image-set("http://127.0.0.1:${port}/set.png" 1x); height: 10px }</style>
+  <h1>Report</h1><div class="hero"></div>
+  <img src="http://127.0.0.1:${port}/pixel.png"><img src="https://127.0.0.1:${port}/secure.png">
+  <iframe srcdoc='<img src="http://127.0.0.1:${port}/nested.png">'></iframe>
+  <script>
+    new Image().src = "http://localhost:" + ${port} + "/scripted.png?a=1";
+    fetch("http://127.0.0.1:${port}/fetch").catch(() => {});
+    new WebSocket("ws://127.0.0.1:${port}/socket");
+    const peer = new RTCPeerConnection({ iceServers: [{ urls: "stun:127.0.0.1:${udpPort}" }] });
+    peer.createDataChannel("x"); peer.createOffer().then((o) => peer.setLocalDescription(o));
+  </script>`;
+
+test("a PDF export contacts no host by default, and its receipt names what was left out", { skip: !CHROME && "no Chrome/Chromium installed" }, async (t) => {
+  const dir = assetDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const remote = await remoteListener(t);
+  initWorkspace(dir, remotePage(remote));
+  const events = [];
+  const svc = createServer({ dir, watch: false, emit: (type, payload) => events.push([type, payload]) });
+  const port = await svc.start(0);
+  t.after(() => svc.stop());
+  const { status, body } = await postExport(port, { version: 0, format: "pdf" });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(remote.hits, []);
+  const generated = events.find(([type]) => type === "wicked.interactive.export.generated")[1];
+  assert.equal(generated.remote_blocked, body.dependencies.remote.length);
+  const schema = JSON.parse(readFileSync(new URL("../src/service/event-schemas/wicked.interactive.export.generated.json", import.meta.url), "utf-8"));
+  assert.deepEqual(schemaViolations(schema.properties.remote_blocked, generated.remote_blocked), []);
+  assert.ok(body.pages >= 1);
+  const refs = body.dependencies.remote.map((r) => r.ref);
+  for (const path of ["style.css", "set.png", "pixel.png", "secure.png", "nested.png", "scripted.png?a=1", "fetch", "socket"]) {
+    assert.equal(refs.filter((r) => r.endsWith(`/${path}`)).length, 1, `${path} is named once in ${JSON.stringify(refs)}`);
+  }
+  assert.ok(refs.every((r) => r.includes(`:${remote.port}/`)), `only the document's own references are named: ${JSON.stringify(refs)}`);
+  assert.ok(body.dependencies.remote.every((r) => r.blocked === true && r.remedy));
+  assert.equal(body.dependencies.self_contained, false);
+});
+
+test("a PDF export loads remote content when the request sets allow_remote, and offline still wins", { skip: !CHROME && "no Chrome/Chromium installed" }, async (t) => {
+  const dir = assetDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const remote = await remoteListener(t);
+  initWorkspace(dir, `<h1>Report</h1><img src="http://127.0.0.1:${remote.port}/pixel.png">`);
+  const svc = createServer({ dir, watch: false });
+  const port = await svc.start(0);
+  t.after(() => svc.stop());
+  for (const allow_remote of ["true", 1]) await postExport(port, { version: 0, format: "pdf", allow_remote });
+  assert.deepEqual(remote.hits, [], "only a literal true asks for remote content");
+  const refused = await postExport(port, { version: 0, format: "pdf", allow_remote: true, offline: true });
+  assert.equal(refused.status, 422);
+  assert.deepEqual(remote.hits, []);
+  const { status, body } = await postExport(port, { version: 0, format: "pdf", allow_remote: true });
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.deepEqual(remote.hits, ["/pixel.png"]);
+  assert.deepEqual(body.dependencies.remote.map((r) => [r.kind, "blocked" in r]), [["image", false]]);
+});
+
+test("a PDF export still loads embedded images, stylesheets, scripts and fonts", { skip: !CHROME && "no Chrome/Chromium installed" }, async (t) => {
+  const dir = assetDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  copyFileSync(new URL(`../src/service/wicked-labs/${FONT}`, import.meta.url), join(dir, FONT));
+  writeFileSync(join(dir, "style.css"), `@font-face{font-family:Mine;src:url(${FONT})} h1{font-family:Mine;letter-spacing:7px}`);
+  // The page adds a second sheet only when every embedded asset really loaded.
+  writeFileSync(join(dir, "app.js"), `const im = document.querySelector("img");
+    const two = () => { if (im.naturalWidth === 1 && getComputedStyle(document.querySelector("h1")).letterSpacing === "7px" && [...document.fonts].some((f) => f.status === "loaded"))
+      document.body.insertAdjacentHTML("beforeend", '<div style="break-before:page">two</div>'); };
+    addEventListener("load", two);`);
+  initWorkspace(dir, `<link rel="stylesheet" href="style.css"><h1>Title</h1><img src="logo.png"><script src="app.js"></script>`);
+  const r = await exportPdf(dir, 0, undefined, { offline: true });
+  assert.equal(r.pages, 2);
+  assert.equal(r.dependencies.self_contained, true);
+  assert.deepEqual(r.dependencies.remote, []);
+});
+
+test("a page that navigates to another host is still the page that is printed", { skip: !CHROME && "no Chrome/Chromium installed" }, async (t) => {
+  const dir = assetDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const remote = await remoteListener(t);
+  const away = `http://127.0.0.1:${remote.port}/away`;
+  const form = `<form id="f" method="post" action="${away}"><input name="action" value="b"><button id="b">Go</button></form>`;
+  const leaving = [
+    `<script>location = "${away}"</script>`, `<meta http-equiv="refresh" content="0;url=${away}">`,
+    // Each of these submits while the page is still being parsed, which used to stop Chrome from printing at all.
+    `${form}<script>f.submit()</script>`, `${form}<script>f.requestSubmit()</script>`, `${form}<script>b.click()</script>`,
+    `${form.replace('method="post"', "")}<script>f.submit()</script>`,
+  ];
+  for (const [version, leave] of leaving.entries()) {
+    const own = join(dir, String(version));
+    mkdirSync(own);
+    initWorkspace(own, `<div style="break-after:page">one</div><p>two</p>${leave}`);
+    const r = await exportPdf(own, 0);
+    assert.deepEqual(remote.hits, []);
+    assert.equal(r.pages, 2, leave);
+    assert.deepEqual(r.dependencies.remote.map((x) => x.ref), [away], leave);
+  }
+});
+
+test("strict offline refuses a PDF whose page asked for a host while rendering, and keeps the earlier file", async (t) => {
+  const dir = assetDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  initWorkspace(dir, "<h1>Report</h1>");
+  const print = (text, blocked) => (_h, out) => { writeFileSync(out, text); return { blocked }; };
+  const { path } = await exportPdf(dir, 0, undefined, { renderer: print("%PDF-1.4 first") });
+  await assert.rejects(exportPdf(dir, 0, undefined, { renderer: print("%PDF-1.4 second", ["https://cdn.example/x.js"]), offline: true }),
+    (e) => e.code === "export_not_offline" && e.dependencies.remote[0].ref === "https://cdn.example/x.js" && e.dependencies.remote[0].kind === "runtime");
+  assert.equal(readFileSync(path, "utf-8"), "%PDF-1.4 first");
+  assert.deepEqual(readdirSync(join(dir, "exports")).sort(), [basename(path), "export_v0.pdf.html"].sort(), "no partial file is left");
+});
+
+test("HTML and PPTX exports contact no host", async (t) => {
+  const dir = assetDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const remote = await remoteListener(t);
+  initWorkspace(dir, `<section class="wi-slide"><h1>One</h1>${remotePage(remote)}</section>`);
+  const svc = createServer({ dir, watch: false });
+  const port = await svc.start(0);
+  t.after(() => svc.stop());
+  for (const format of ["html", "pptx"]) {
+    const { status, body } = await postExport(port, { version: 0, format });
+    assert.equal(status, 200, JSON.stringify(body));
+    if (format === "html") assert.ok(body.dependencies.remote.length > 0 && body.dependencies.remote.every((r) => !("blocked" in r)));
+  }
+  assert.deepEqual(remote.hits, []);
 });
