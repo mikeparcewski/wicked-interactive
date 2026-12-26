@@ -1026,6 +1026,18 @@ test("a page that navigates to another host is still the page that is printed", 
   }
 });
 
+test("offline wins in what the renderer is told, also when the options say allowRemote", async (t) => {
+  const dir = assetDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  initWorkspace(dir, "<h1>Report</h1>");
+  const told = [];
+  const renderer = (_h, out, opts) => { told.push(opts.allowRemote); writeFileSync(out, "%PDF-1.4"); return { blocked: [] }; };
+  await exportPdf(dir, 0, undefined, { renderer, offline: true, allowRemote: true });
+  await exportPdf(dir, 0, undefined, { renderer, offline: true, allowRemote: true, renderOpts: { allowRemote: true } });
+  await exportPdf(dir, 0, undefined, { renderer, allowRemote: true });
+  assert.deepEqual(told, [false, false, true]);
+});
+
 test("strict offline refuses a PDF whose page asked for a host while rendering, and keeps the earlier file", async (t) => {
   const dir = assetDir();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
