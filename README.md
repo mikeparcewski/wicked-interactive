@@ -83,8 +83,46 @@ version history preserves earlier cuts. These routes are under each document's `
 - `POST /api/deck/fit` — send `{version?, stated?}` to check slide overflow and counts at 1920×1080.
 
 Re-cut and style requests require the current `rev`; stale edits return `409 rev_moved`.
-Recording takes and rendering require ffmpeg. Caption burn-in uses libass when available;
-WebVTT sidecars are always written.
+Recording takes and rendering require ffmpeg. The default Studio palette and custom colors use
+libass for burned-in text where available. Every render writes a WebVTT file.
+
+To use the bundled **Wicked Labs** treatment for one video, read its current revision and send
+the style change to `PUT /api/demo/style`. The example assumes revision 3.
+
+```json
+{
+  "rev": 3,
+  "style": {
+    "theme": {
+      "palette": "wicked-labs",
+      "titleCard": { "title": "Plan a workshop visit", "subtitle": "A guide for first-time visitors" },
+      "endCard": { "title": "Ready for Saturday" }
+    },
+    "captions": { "on": true, "burnIn": true, "position": "bottom" }
+  }
+}
+```
+
+The Labs skin draws its cards, chapter numbers and progress locally. Chapter `say` text sits
+outside the recording in a top or bottom band. Turn off `burnIn` to leave space for player
+captions, or turn off `on` to omit chapter narration. The MP4 has no audio track.
+
+The preset uses the recorder's Chromium, bundled Wicked Sans fonts and local artwork.
+It can burn text on ffmpeg builds without libass. On the cut read, `ffmpeg.burnIn` reports
+the libass capability and `render.burnIn` describes the saved MP4. If the browser, assets
+or text layout prevent rendering, the API returns `video_skin_unavailable` with a hint
+and keeps the previous version. Set `theme.palette` back to `skin` for Studio colors or
+`custom` to choose your own.
+
+### Import an already styled recording
+
+Crew can mark a native recording that already contains its Wicked Labs graphics by
+sending `"sourceStyle": "wicked-labs"` on `POST /api/demo/import` after staging the
+segments. If the recorder supplied an introduction, include it as the first chapter.
+Interactive keeps the supplied framing and turns off extra cards and captions. The
+editor retains the chapter words for later use. The original appearance stays in
+`sourceStyle` across trims and restores. Select a video skin or enable cards and
+captions to add new effects. Ordinary imports keep their usual defaults.
 
 ## What Studio exposes
 

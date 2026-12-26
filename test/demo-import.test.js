@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { initWorkspace } from "../src/service/workspace.js";
 import { createServer } from "../src/service/server.js";
-import { importCut, importStagePath, probeDuration, stageImport } from "../src/service/demo-cut.js";
+import { importCut, importStagePath, loadCut, probeDuration, recutCut, restoreCut, stageImport } from "../src/service/demo-cut.js";
 import { findFfmpeg } from "../src/service/demo.js";
 
 const NEUTRAL = { palette: { canvas: "#16181d", surface: "#22252c", ink: "#f5f6f8", ink2: "#d4d7dd", muted: "#a2a7b1", line: "#33373f", accent: "#b8bec9", font: "system-ui", scheme: "dark" }, source: "fallback", theme: null };
@@ -53,15 +53,63 @@ test("the import names staged chapters, makes one take each, renders once, and i
     ["open", "Open it", "_take-open-1.mp4", 0, 3.5, "First line"], ["close", "Close it", "_take-close-1.mp4", 0, 3.5, ""]]);
   assert.equal(cut.url, "http://127.0.0.1:5173/");
   assert.equal(cut.style.theme.palette, "skin");
+  assert.equal(Object.hasOwn(cut, "sourceStyle"), false);
+  assert.equal(cut.style.theme.titleCard.on, true);
+  assert.equal(cut.style.theme.endCard.on, true);
+  assert.equal(cut.style.captions.on, true);
   assert.ok(!existsSync(importStagePath(dir, "open")));
   await assert.rejects(importCut(dir, { chapters: [{ id: "open", title: "x" }] }, { runner: fake.runner }), (e) => e.status === 409 && e.payload.error === "cut_exists");
   assert.throws(() => stageImport(dir, "more", Buffer.from("c")), (e) => e.status === 409);
+});
+
+test("a supplied Labs intro and its composed scenes import once, survive trims and restore, and accept explicit styling", async (t) => {
+  const dir = fixture(t), fake = encoder();
+  const opts = { runner: fake.runner, skin: NEUTRAL };
+  const chapters = [{ id: "intro", title: "Review one ticket" }, { id: "01-board", title: "Open details", say: "Read the details." }];
+  for (const c of chapters) stageImport(dir, c.id, Buffer.from("source " + c.id));
+  const first = await importCut(dir, { title: "Board demo", sourceStyle: "wicked-labs", chapters }, opts);
+  const initial = loadCut(dir);
+  assert.equal(initial.sourceStyle, "wicked-labs");
+  assert.equal(initial.style.theme.palette, "skin");
+  assert.deepEqual(initial.chapters.map((c) => c.id), ["intro", "01-board"]);
+  assert.equal(initial.chapters[1].say, chapters[1].say);
+  const unadorned = () => {
+    const cut = loadCut(dir);
+    assert.equal(cut.sourceStyle, "wicked-labs");
+    assert.equal(cut.style.theme.titleCard.on, false);
+    assert.equal(cut.style.theme.endCard.on, false);
+    assert.equal(cut.style.captions.on, false);
+    assert.equal(cut.style.captions.burnIn, false);
+    const file = (ext) => readFileSync(join(dir, "recordings", "_v" + cut.version + "." + ext), "utf8");
+    assert.equal(file("vtt").trim(), "WEBVTT");
+    assert.doesNotMatch(file("ass"), /Dialogue:/);
+    const args = fake.calls.filter((a) => a.includes("-filter_complex")).at(-1);
+    assert.ok(!args.includes("lavfi"));
+    assert.doesNotMatch(args[args.indexOf("-filter_complex") + 1], /scale=|pad=|ass=|overlay=/);
+  };
+  unadorned();
+  const trimmed = await recutCut(dir, { expect_head: first.version, ops: [{ op: "chapter-trim", chapter: "01-board", inSec: 0.25, outSec: 3 }] }, opts);
+  assert.equal(loadCut(dir).chapters[1].inSec, 0.25);
+  unadorned();
+  const style = { theme: { titleCard: { on: true, title: "An additional introduction" } }, captions: { on: true } };
+  const styled = await recutCut(dir, { rev: trimmed.rev, chapters: chapters.map(({ id }) => ({ id })), style }, opts);
+  const cues = readFileSync(join(dir, "recordings", "_v" + styled.version + ".vtt"), "utf8");
+  assert.match(cues, /An additional introduction/);
+  assert.match(cues, /Read the details\./);
+  await restoreCut(dir, { from: first.version, rev: styled.rev }, opts);
+  assert.deepEqual(loadCut(dir).chapters, initial.chapters);
+  unadorned();
 });
 
 test("the import refuses unknown fields, duplicates, unstaged chapters and a bad title", async (t) => {
   const dir = fixture(t), fake = encoder();
   stageImport(dir, "one", Buffer.from("a"));
   for (const [body, field] of [
+    ...["custom", "skin", "Wicked Labs", "", null, 7, { theme: "wicked-labs" }].map((sourceStyle) => [
+      { chapters: [{ id: "one", title: "x" }], sourceStyle }, "sourceStyle",
+    ]),
+    [{ chapters: [{ id: "one", title: "x", sourceStyle: "wicked-labs" }] }, "chapters.0.sourceStyle"],
+    [{ chapters: [{ id: "one", title: "x" }], style: { theme: { palette: "wicked-labs" } } }, "body.style"],
     [{ chapters: [{ id: "one", title: "x" }], extra: 1 }, "body.extra"],
     [{ chapters: [] }, "chapters"],
     [{ chapters: [{ id: "one", title: "x" }, { id: "one", title: "y" }] }, "chapters.1.id"],
@@ -127,6 +175,53 @@ test("a duration ffmpeg cannot read is not a video", async () => {
 });
 
 const ffmpeg = findFfmpeg();
+test("the import-only source marker survives the HTTP round trip without resizing the original", {
+  skip: !ffmpeg && "ffmpeg unavailable", timeout: 90_000,
+}, async (t) => {
+  const dir = fixture(t);
+  const source = join(dir, "native.mp4");
+  const run = (args) => {
+    const result = spawnSync(ffmpeg, ["-v", "error", "-threads", "1", ...args], { timeout: 60_000 });
+    assert.equal(result.status, 0, String(result.stderr));
+    return result.stdout;
+  };
+  run(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1", "-an", "-c:v", "libx264", "-threads", "1", source]);
+  stageImport(dir, "scene", readFileSync(source));
+  const svc = createServer({ dir, demoCut: { ffmpegPath: ffmpeg, skin: NEUTRAL } });
+  const port = await svc.start(0);
+  t.after(() => svc.stop());
+  const request = async (path, method = "GET", body, status = 200) => {
+    const r = await fetch(`http://127.0.0.1:${port}/api/demo/${path}`, {
+      method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const data = await r.json();
+    assert.equal(r.status, status, JSON.stringify(data));
+    return data;
+  };
+  const sourceStyle = "wicked-labs";
+  await request("import", "POST", { sourceStyle, chapters: [{ id: "scene", title: "One #5 = x; [CHAPTER]", say: "Show the list." }] });
+  const cut = await request("cut");
+  assert.equal(cut.sourceStyle, sourceStyle);
+  assert.equal(cut.chapters[0].startSec, 0);
+  assert.equal(cut.render.cardText, false);
+  assert.equal(cut.render.burnIn, false);
+  const frame = run(["-i", join(dir, "recordings", cut.render.mp4), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]);
+  assert.equal(frame.length, 320 * 180 * 3);
+  const metadata = run(["-i", join(dir, "recordings", cut.render.mp4), "-f", "ffmetadata", "-"]).toString();
+  assert.equal(metadata.split("\n").filter((line) => line === "[CHAPTER]").length, 1);
+  assert.ok(metadata.includes("title=One \\#5 \\= x\\; [CHAPTER]"));
+  for (const [path, body] of [
+    ["style", { sourceStyle, style: {} }], ["style", { style: { sourceStyle } }],
+    ["style", { style: { theme: { sourceStyle } } }], ["recut", { sourceStyle, chapters: [{ id: "scene" }] }],
+    ["restore", { sourceStyle, from: cut.version }], ["takes", { sourceStyle }],
+  ]) {
+    const requestBody = path === "takes" ? body : { rev: cut.rev, ...body };
+    const refusal = await request(path, path === "style" ? "PUT" : "POST", requestBody, 400);
+    assert.match(refusal.field, /\.sourceStyle$/);
+  }
+  assert.equal((await request("cut")).version, cut.version);
+});
+
 test("real ffmpeg, through the routes: PUT two segments, POST the import, GET the cut", { skip: !ffmpeg && "ffmpeg unavailable", timeout: 180_000 }, async (t) => {
   const dir = fixture(t);
   const src = mkdtempSync(join(tmpdir(), "wi-import-src-"));

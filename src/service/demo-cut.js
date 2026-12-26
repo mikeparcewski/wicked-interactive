@@ -8,11 +8,14 @@ import { themeCss } from "../core/theme.js";
 import { nextVersionNumber, recordVersion, versionCreated } from "../core/versions.js";
 import { atomicWrite, loadManifest, saveManifest } from "./fsstore.js";
 import { highestVersionOnDisk } from "./workspace.js";
-import { effectiveTheme, fetchSkin, NEUTRAL_PALETTE } from "./video-skin.js";
+import { effectiveTheme, skinFor, NEUTRAL_PALETTE } from "./video-skin.js";
 import { findFfmpeg, storyboard, RECORDINGS_DIR } from "./demo.js";
+import { LabsError, labsOverlay } from "./video-labs.js";
 import { themed, resolveThemeTokens } from "./theme-source.js";
 
 export const CUT_FILE = "demo-cut.json";
+// The cut read advertises accepted style values. A particular render can still need local tools.
+export const SUPPORTED_PALETTES = Object.freeze(["skin", "custom", "wicked-labs"]);
 export class CutError extends Error {
   constructor(error, field, status = 400, extra = {}) {
     super(error);
@@ -37,8 +40,8 @@ export function defaultStyle(rawTitle = "Demo") {
     theme: {
       titleCard: { on: true, title, subtitle: "", seconds: 2.5 },
       endCard: { on: true, title: "Thanks for watching", subtitle: "", seconds: 2.5 },
-      // "skin" (the default): the studio skin's colours and face at every render (video-skin.js). "custom": the
-      // colours below, which start as the neutral fallback, not a brand palette.
+      // "skin" follows the Studio skin. "wicked-labs" uses bundled artwork and fonts.
+      // "custom" uses the colours below, which begin with the neutral fallback.
       palette: "skin",
       background: NEUTRAL_PALETTE.canvas, foreground: NEUTRAL_PALETTE.ink, accent: NEUTRAL_PALETTE.accent, font: "system-ui",
     },
@@ -71,7 +74,7 @@ export function validateStyle(value, title = "Demo", base = defaultStyle(title))
         Object.assign(result.theme[key], v);
       } else {
         if (key === "palette") {
-          if (v !== "skin" && v !== "custom") bad(field);
+          if (!SUPPORTED_PALETTES.includes(v)) bad(field);
         } else if (key === "font") {
           if (!["Archivo", "Inter", "Roboto", "Source Sans 3", "IBM Plex Sans", "system-ui"].includes(v)) bad(field);
         } else { text(v, field); if (!isColor(v)) bad(field); }
@@ -216,7 +219,8 @@ export async function restoreCut(dir, body, opts = {}) {
       throw new CutError("take_missing", `chapters.${i}.take`, 409);
     }
   });
-  return renderCut(dir, { ...cut, chapters: was.chapters, style: was.style, url: was.url ?? cut.url, takes }, { ...opts, restoredFrom: body.from });
+  return renderCut(dir, { ...cut, chapters: was.chapters, style: was.style, sourceStyle: was.sourceStyle,
+    url: was.url ?? cut.url, takes }, { ...opts, restoredFrom: body.from });
 }
 export function checkRev(cut, rev) {
   if (rev !== cut.rev) throw new CutError("rev_moved", null, 409, { rev: cut.rev });
@@ -490,7 +494,19 @@ export function writeVtt(cut) {
   return "WEBVTT\n\n" + captionEvents(cut).map((e, i) => `${i + 1}\n${timestamp(e.start)} --> ${timestamp(e.end)}\n${e.lines.map(esc).join("\n")}\n`).join("\n");
 }
 
-export function renderArgs(dir, cut, version, burnIn, vars = {}) {
+// Garden's segments may contain their own partial indexes. FFmpeg would otherwise copy the
+// first index it found, dropping the supplied intro and keeping stale offsets after a trim.
+function sourceChapters(cut) {
+  const rows = [";FFMETADATA1"];
+  for (const c of timeline(cut)) {
+    const label = c.title.replace(/[\r\n\0]/g, " ").replace(/[=;#\\]/g, (ch) => "\\" + ch);
+    rows.push("[CHAPTER]", "TIMEBASE=1/1000", "START=" + Math.round(c.at * 1000),
+      "END=" + Math.round(c.end * 1000), "title=" + label);
+  }
+  return rows.join("\n") + "\n";
+}
+
+export function renderArgs(dir, cut, version, burnIn, vars = {}, overlay = null, chapterFile = null) {
   const inputs = [], args = ["-y", "-hide_banner", "-filter_complex_threads", "1"];
   const addCard = (card) => {
     if (!card.on) return;
@@ -505,10 +521,37 @@ export function renderArgs(dir, cut, version, burnIn, vars = {}) {
   }
   addCard(cut.style.theme.endCard);
   if (!inputs.length) bad("chapters");
-  const filters = inputs.map((_, i) => `[${i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p,setpts=PTS-STARTPTS[v${i}]`);
+  const size = overlay ? "1600:900" : "1920:1080";
+  // A native presentation already includes its own framing. Preserve its geometry on imports
+  // and trims. Explicit new cards, overlays or burned captions use the normal editing path.
+  const composed = cut.sourceStyle === "wicked-labs" && !overlay && !burnIn
+    && !cut.style.theme.titleCard.on && !cut.style.theme.endCard.on;
+  let clock = 0;
+  const filters = inputs.map((seconds, i) => {
+    if (composed) return `[${i}:v]setpts=PTS-STARTPTS[v${i}]`;
+    const first = Math.round(clock * 30);
+    clock += seconds;
+    // A 25 fps take may straddle a fractional trim. Snap the video and caption boundaries
+    // to the same 30 fps output frame, including a short take's last partial frame.
+    const trim = overlay ? `,tpad=stop=2:stop_mode=clone,trim=end_frame=${Math.round(clock * 30) - first}` : "";
+    return `[${i}:v]scale=${size}:force_original_aspect_ratio=decrease,pad=${size}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p${trim},setpts=PTS-STARTPTS[v${i}]`;
+  });
   filters.push(inputs.map((_, i) => `[v${i}]`).join("") + `concat=n=${inputs.length}:v=1:a=0[stitched]`);
   // ffmpeg runs in the recordings directory, so the ASS file is a plain basename (no path quoting layers).
-  filters.push(`[stitched]${burnIn ? `ass=_v${version}.ass` : "null"}[out]`);
+  if (overlay) {
+    // Only generated local filenames enter the concat list. The recording stays visible inside the
+    // transparent window at its original aspect ratio. All labels and callouts stay outside it.
+    args.push("-f", "concat", "-safe", "1", "-protocol_whitelist", "file", "-i", overlay.file);
+    // concat uses a microsecond clock. A fractional tick can put a chapter's first frame
+    // just before its matching overlay. Put both streams on the same exact frame clock.
+    filters.push(`[stitched]settb=1/150,setpts=N*5,pad=1920:1080:160:${overlay.top}[framed]`);
+    filters.push(`[${inputs.length}:v]format=rgba,settb=1/150,setpts=PTS*5/6[layer]`);
+    filters.push("[framed][layer]overlay=repeatlast=1:format=yuv420[out]");
+  } else {
+    filters.push(`[stitched]${burnIn ? `ass=_v${version}.ass` : "null"}[out]`);
+  }
+  if (chapterFile) args.push("-f", "ffmetadata", "-protocol_whitelist", "file", "-i", chapterFile,
+    "-map_chapters", String(inputs.length + (overlay ? 1 : 0)));
   return [...args, "-filter_complex", filters.join(";"), "-map", "[out]", "-an", "-c:v", "libx264", "-threads", "2", "-pix_fmt", "yuv420p", "-movflags", "+faststart", join(dir, RECORDINGS_DIR, `_v${version}.mp4`)];
 }
 
@@ -524,7 +567,8 @@ export async function renderCut(dir, cut, opts = {}) {
   const vars = { ...Object.fromEntries([...themeCss(tokens).matchAll(/(--wi-[a-z-]+):([^;{}]+);/g)].map((m) => [m[1], m[2]])), ...opts.colorVars };
   // The colours this render uses: the studio skin's by default (fetched now, so a changed skin is followed), the
   // style's own when it chose custom. The stored cut keeps the choice, not the resolved colours.
-  const skin = cut.style.theme.palette === "custom" ? null : (opts.skin ?? await (opts.fetchSkin ?? fetchSkin)());
+  const skin = await skinFor(cut.style.theme, opts);
+  const labs = cut.style.theme.palette === "wicked-labs";
   const stored = cut;
   cut = { ...cut, style: { ...cut.style, theme: effectiveTheme(cut.style.theme, skin) } };
   const { titleCard, endCard } = cut.style.theme;
@@ -535,14 +579,30 @@ export async function renderCut(dir, cut, opts = {}) {
   const saved = { ...stored, rev: stored.rev + 1, version };
   const body = JSON.stringify(saved, null, 2), published = (step) => opts.onPublish?.(step);
   if (first && !hadMarker) { atomicWrite(join(dir, CUT_FILE), body); published("marker"); }
-  let burnIn, overlay, html;
+  let burnIn, html;
   try {
-    atomicWrite(join(rec, `_v${version}.ass`), writeAss(cut, vars, { captions: cut.style.captions.burnIn }));
-    atomicWrite(join(rec, `_v${version}.vtt`), writeVtt(cut));
     burnIn = cut.style.captions.burnIn && capabilities.burnIn;
-    // The overlay carries the cards' text even with caption burn-in off; it needs libass either way.
-    overlay = capabilities.burnIn && (cut.style.captions.burnIn || cardText);
-    await runFfmpeg(ctx.runner, renderArgs(dir, cut, version, overlay, vars), { cwd: rec });
+    let overlay;
+    if (labs) {
+      const captions = captionEvents(cut, { captions: cut.style.captions.burnIn }).filter((event) => event.style === "Caption");
+      burnIn = captions.length > 0;
+      try {
+        overlay = await labsOverlay(rec, cut.style, timeline(cut), captions, opts);
+      } catch (error) {
+        const hint = error instanceof LabsError ? error.message : "Wicked Labs could not prepare the local overlay. Check available disk space and write access.";
+        throw new CutError("video_skin_unavailable", "style.theme.palette", 400, { hint });
+      }
+    }
+    const chapterFile = cut.sourceStyle === "wicked-labs" ? join(rec, `.chapters-${version}.ffmeta`) : null;
+    try {
+      atomicWrite(join(rec, `_v${version}.ass`), writeAss(cut, vars, { captions: cut.style.captions.burnIn }));
+      atomicWrite(join(rec, `_v${version}.vtt`), writeVtt(cut));
+      if (chapterFile) atomicWrite(chapterFile, sourceChapters(cut));
+      const ass = capabilities.burnIn && (cut.style.captions.burnIn || cardText);
+      await runFfmpeg(ctx.runner, renderArgs(dir, cut, version, ass, vars, overlay, chapterFile), { cwd: rec });
+    } finally {
+      try { if (chapterFile) rmSync(chapterFile, { force: true }); } finally { overlay?.dispose(); }
+    }
     await runFfmpeg(ctx.runner, ["-y", "-i", join(rec, `_v${version}.mp4`), "-frames:v", "1", "-q:v", "2", join(rec, `_v${version}-poster.jpg`)], { cwd: rec });
     html = storyboard({ documentId: opts.documentId ?? "doc", title: cut.style.theme.titleCard.title,
       url: opts.url ?? cut.url ?? "", videoFile: null, mp4File: `_v${version}.mp4`, posterFile: `_v${version}-poster.jpg`,
@@ -555,8 +615,8 @@ export async function renderCut(dir, cut, opts = {}) {
   const landed = recordVersion(manifest, { version, parent, kind: "demo" }).manifest;
   if (typeof opts.requestId === "string") landed.versions.at(-1).request_id = opts.requestId;
   landed.versions.at(-1).render = { mp4: `_v${version}.mp4`, vtt: `_v${version}.vtt`, ass: `_v${version}.ass`,
-    burnIn: cut.style.captions.burnIn && !capabilities.burnIn ? "unavailable" : burnIn,
-    cardText: cardText && !capabilities.burnIn ? "unavailable" : cardText,
+    burnIn: cut.style.captions.burnIn && !labs && !capabilities.burnIn ? "unavailable" : burnIn,
+    cardText: cardText && !labs && !capabilities.burnIn ? "unavailable" : cardText,
     palette: { source: skin === null ? "custom" : skin.source, theme: skin?.theme ?? null, background: cut.style.theme.background,
       foreground: cut.style.theme.foreground, accent: cut.style.theme.accent, font: cut.style.theme.font } };
   if (Number.isInteger(opts.restoredFrom)) landed.versions.at(-1).restored_from = opts.restoredFrom;
@@ -689,7 +749,8 @@ export async function probeDuration(runner, file) {
 
 /** Build the first cut from the staged chapters and render it. Refused once the document has a cut. */
 export async function importCut(dir, body, opts = {}) {
-  closed(body, ["title", "url", "chapters"], "body");
+  closed(body, ["title", "url", "chapters", "sourceStyle"], "body");
+  if (body.sourceStyle !== undefined && body.sourceStyle !== "wicked-labs") bad("sourceStyle");
   if (cutExists(dir)) throw new CutError("cut_exists", null, 409, { rev: currentCut(dir, { write: false })?.rev });
   const title = body.title ?? "Demo";
   text(title, "title");
@@ -717,6 +778,15 @@ export async function importCut(dir, body, opts = {}) {
     durations.push(seconds);
   }
   const cut = { rev: 0, version: null, chapters: [], takes: {}, style: defaultStyle(title), url: body.url ?? "" };
+  // Only the recorder import identifies composed footage. The intro is a supplied chapter.
+  // Preserve the author's words for editing without repeating them over the finished source.
+  if (body.sourceStyle === "wicked-labs") {
+    cut.sourceStyle = body.sourceStyle;
+    cut.style.theme.titleCard.on = false;
+    cut.style.theme.endCard.on = false;
+    cut.style.captions.on = false;
+    cut.style.captions.burnIn = false;
+  }
   const moved = [], before = newestCutVersion(loadManifest(dir))?.version ?? null;
   try {
     for (const [i, c] of named.entries()) {

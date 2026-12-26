@@ -119,22 +119,27 @@ test("status is cached briefly per browser and invalidated on demand", async () 
   invalidateRecorderStatusCache();
 });
 
-test("ensure: missing + auto-install OFF → typed recorder_browser_missing, installer never called", async () => {
-  invalidateRecorderStatusCache();
-  let installs = 0;
-  await assert.rejects(
-    ensureRecorderBrowser({ autoInstall: false, status: (o) => recorderBrowserStatus({ ...o, probe: fakeProbe({}), ...noCache }), install: async () => { installs += 1; } }),
-    (e) => {
-      assert.ok(e instanceof RecorderError);
-      assert.equal(e.code, C.BROWSER_MISSING);
-      assert.equal(e.retryable, false);
-      assert.equal(e.remedy, DOCTOR_REMEDY);
-      assert.deepEqual(e.missing, ["chromium-headless-shell", "ffmpeg"]);
-      return true;
-    },
-  );
-  assert.equal(installs, 0);
-});
+for (const [label, env, remedy] of [
+  ["default browser location", {}, DOCTOR_REMEDY],
+  ["custom browser location", { PLAYWRIGHT_BROWSERS_PATH: "/custom cache" }, `PLAYWRIGHT_BROWSERS_PATH="/custom cache" ${DOCTOR_REMEDY}`],
+]) {
+  test(`ensure: missing + auto-install OFF at ${label} → typed recorder_browser_missing, installer never called`, async () => {
+    invalidateRecorderStatusCache();
+    let installs = 0;
+    await assert.rejects(
+      ensureRecorderBrowser({ env, autoInstall: false, status: (o) => recorderBrowserStatus({ ...o, probe: fakeProbe({}), ...noCache }), install: async () => { installs += 1; } }),
+      (e) => {
+        assert.ok(e instanceof RecorderError);
+        assert.equal(e.code, C.BROWSER_MISSING);
+        assert.equal(e.retryable, false);
+        assert.equal(e.remedy, remedy);
+        assert.deepEqual(e.missing, ["chromium-headless-shell", "ffmpeg"]);
+        return true;
+      },
+    );
+    assert.equal(installs, 0);
+  });
+}
 
 test("ensure: env opt-out WI_RECORDER_AUTO_INSTALL=0 is honoured when autoInstall is not given", async () => {
   invalidateRecorderStatusCache();

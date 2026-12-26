@@ -5,6 +5,7 @@ All notable changes to `wicked-interactive`. Versions follow [SemVer](https://se
 ## [Unreleased]
 
 ### Added
+- A Wicked Labs style for demo videos, with its own artwork and fonts. `GET /api/demo/cut` lists the palettes this version supports (`supportedPalettes`). Clips imported with `sourceStyle: "wicked-labs"` keep their original dimensions when rendered without cards, an overlay or burned-in captions. Other cut renders use a 1920x1080 canvas.
 - Creating a document accepts an optional `artifact_kind` (a lowercase editor identifier, validated on create) that is stored in the manifest and returned when listing documents, separate from the export style.
 
 ### Fixed
