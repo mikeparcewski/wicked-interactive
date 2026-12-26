@@ -5,7 +5,7 @@ import { join, basename, delimiter } from "node:path";
 import { tmpdir } from "node:os";
 import {
   inlineHtml, exportHtml, exportPdf, decorateForExport, finalizeHtml, isDeck, classifyLayout,
-  collectGradientClipSelectors, inspectPdf, describePageSize, findChrome, chromeRenderer, DECK_PAGE_SIZE,
+  collectGradientClipSelectors, inspectPdf, describePageSize, findChrome, chromeRenderer, withPdfProfile, DECK_PAGE_SIZE,
   printScopedCss, mediaAppliesToPrint, LAYOUT_SOURCES, listExports, approvedAssetRoots,
 } from "../src/service/export.js";
 import * as cheerio from "cheerio";
@@ -762,6 +762,35 @@ test("#288 the receipt lists remote resources and leaves them as authored", () =
     ["image", "https://img.example/a.png"], ["css-url", "https://fonts.example/f.woff2"],
   ]);
   assert.equal(dependencies.self_contained, false);
+});
+
+test("a locked Chrome profile cannot change a PDF result or mask its render error", async (t) => {
+  const warning = t.mock.method(console, "warn", () => {});
+  const removed = [];
+  const locked = async (profile) => {
+    removed.push(profile);
+    t.after(() => rmSync(profile, { recursive: true, force: true }));
+    throw Object.assign(new Error("locked " + profile), { code: "EBUSY" });
+  };
+  const paths = [];
+  const failure = new Error("print failed");
+  const result = await withPdfProfile(async (profile) => {
+    assert.ok(existsSync(profile));
+    paths.push(profile);
+    return "printed";
+  }, locked);
+  assert.equal(result, "printed");
+  await assert.rejects(withPdfProfile(async (profile) => {
+    paths.push(profile);
+    throw failure;
+  }, locked), (error) => error === failure);
+  assert.deepEqual(removed, paths);
+  assert.notEqual(paths[0], paths[1]);
+  assert.equal(warning.mock.callCount(), 2);
+  for (const call of warning.mock.calls) {
+    assert.match(call.arguments[0], /could not remove.*temporary Chrome profile/);
+    assert.ok(paths.every((profile) => !call.arguments.join(" ").includes(profile)));
+  }
 });
 
 test("#287 chromeRenderer serves the print copy from a loopback http origin, never file://", { skip: process.platform === "win32" }, async () => {

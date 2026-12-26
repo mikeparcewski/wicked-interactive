@@ -6,14 +6,10 @@ All notable changes to `wicked-interactive`. Versions follow [SemVer](https://se
 
 ### Added
 - A Wicked Labs style for demo videos, with its own artwork and fonts. `GET /api/demo/cut` lists the palettes this version supports (`supportedPalettes`). Clips imported with `sourceStyle: "wicked-labs"` keep their original dimensions when rendered without cards, an overlay or burned-in captions. Other cut renders use a 1920x1080 canvas.
-
-### Fixed
-- PDF export with Chrome now uses a temporary browser profile, so a browser session that is already open need not handle the print request. It skips the first-run prompts, asks for a mock keychain on macOS and tries to remove the profile after rendering.
-
-### Added
 - Creating a document accepts an optional `artifact_kind` (a lowercase editor identifier, validated on create) that is stored in the manifest and returned when listing documents, separate from the export style.
 
 ### Fixed
+- Chrome uses a temporary profile for each PDF export, skips first-run prompts and requests a mock keychain on macOS. If the profile cannot be removed, the service logs a warning and preserves the print result.
 - Replies to a submitted edit now carry its `correlation_id`, including when the document has moved on (`head_moved`), so a client can match each reply to its edit. `feedback_receipt: true` in a reply, and in `GET /api/versions`, says this is supported. It does not mean the edit was saved, so a client still needs a timeout.
 
 ## [0.17.0] — 2026-11-25
