@@ -81,7 +81,7 @@ The [public module](../src/index.js#L4) also reads and writes feedback text and 
 ## Identify the running service
 
 1. When Crew starts, find `[crew] interactive bridge` in its terminal. It prints the requested npm version range and any accepted `WICKED_INTERACTIVE_SPEC` override. The range depends on the Crew build. Crew can use an installed executable on its PATH when the version fits the requested range. Otherwise it can resolve the package with npx.
-2. Read `[crew] interactive default docs root` and the recorder browser path. Open the project in Studio so Crew has a reason to start Interactive. [Find the project’s actual root](#find-an-existing-workspace) before checking the version.
+2. Read `[crew] interactive default docs root` and the recorder browser path. Opening a project alone may leave Interactive stopped. Open an existing document in that project in Studio, or request `GET /api/v1/projects/:projectId/interactive/api/docs` through Crew with your usual access, replacing `:projectId` with the project ID. The project list request starts the service if needed. [Find the project’s actual root](#find-an-existing-workspace) before checking the version.
 3. On the Mac running Crew, set `root` to that directory. The example prints only the version, process ID and port. Keep the lock file private.
 
 ```sh
@@ -116,7 +116,9 @@ JS
 
 Changing the default leaves existing files in place. If the old list looks empty, first check the selected project. Point the project’s `interactiveRoot` at the old directory to keep using it. If moving documents, stop the processes that write to those roots, back up both directories, check for name collisions and preserve each whole document folder, including hidden files. Verify old and new versions, assets and recordings before removing any backup.
 
-`wicked-interactive adopt --root "$root" --crew-api "$WICKED_CREW_API"` re-registers memberships recorded in each document’s `project.json` with a reachable Crew. Set `WICKED_CREW_API` to the intended Crew base URL first. If that Crew requires sign-in, a command you run yourself is refused with a 401 and nothing is changed. File the document through Studio instead. Adoption can update membership records and the local project files. It does not move documents or invent a project assignment.
+`wicked-interactive adopt --root "$root" --crew-api "$WICKED_CREW_API"` re-registers memberships recorded in each document’s `project.json` with a reachable Crew. Set `WICKED_CREW_API` to the intended Crew base URL first. Adoption can update membership records and the local project files. It does not move documents or invent a project assignment.
+
+If Crew requires sign-in, `adopt` sends no sign-in token and membership requests get HTTP 401. Check that the document is in the right folder and that `project_id` in its `project.json` identifies the intended active project on this Crew. The built-in `default` project cannot accept members. A signed-in operator or administrator can restore the membership through Crew with `POST /api/v1/projects/:id/members` and `{"kind":"interactive.doc","ref":"visitor-note"}`. Substitute the project ID and document name. Check the returned member. This request leaves the local files unchanged.
 
 ## Run the service directly
 

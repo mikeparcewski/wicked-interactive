@@ -10,7 +10,7 @@ Suppose the front desk is retiring its paper visitor book. Pick the project in S
 
 > Write a one page memo for reception. Explain how to check in a visitor, who gets the message and what to do if the screen fails. Flag anything the release note leaves out.
 
-1. Check the source, destination and assigned agents on the proposal. Choose **Make it** to start. Open the result and read the checks for that version.
+1. Check the source, destination and assigned agents on the proposal. Choose **Create draft** (some proposals say **Make it**). Open the result and read the checks for that version.
 2. Compare a figure with the line it cites. A new claim such as “6 desks” needs evidence. For a URL, the source check looks for the address in the project. Open the link yourself to check the destination. A citation can still be wrong.
 3. If a first draft fails a required check, read the reason. A first draft can also arrive with a check unavailable or unverified. Resolve that gap before relying on the claim.
 4. In the Page or Document editor, select an editable sentence and press **Enter**. Change the text and press **Enter** again to save. Clicking away cancels the edit. A change makes a new version without a model call. Wait for confirmation. If it is missing, check the version list before repeating the save.
@@ -19,7 +19,7 @@ A hosted agent may send the brief and material it reads to its provider. Only ad
 
 ## Keep a correction on the next revision
 
-Ask in chat to shorten **this memo**. On the proposal, find the line you changed and leave **Keep it** selected. Choose **Make the change**. Crew checks the text on the same identified element. Check the placement too. Moving that element can still preserve its words. If the revision loses that edit or the required revision check cannot run, the card explains why and no revision is saved. Read the reason before choosing **Try again**. To let the agent replace a particular edit, choose **Let this change it** for that edit.
+Ask in chat to shorten **this memo**. If the proposal folds your edit under **Keeping your 1 edit**, expand it. Leave **Keep it** selected on that line. Choose **Make the change**. Crew checks the text on the same identified element. Check the placement too. Moving that element can still preserve its words. If the revision loses that edit or the required revision check cannot run, the card explains why and no revision is saved. Read the reason before choosing **Try again**. To let the agent replace a particular edit, choose **Let this change it** for that edit.
 
 This choice applies to a chat revision of the same document. When you turn the memo into a deck, rewrite for a different audience, change a theme or restore an earlier version, read the result again. A new document has its own history. Direct API calls do not get Crew’s chat revision checks.
 

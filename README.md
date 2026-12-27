@@ -14,7 +14,7 @@ For the visual editor, open [Wicked Studio](https://github.com/mikeparcewski/wic
 
 Have a report in structured JSON? [Create and validate an HTML file](docs/cli-and-api.md#make-a-report-from-a-file) without a server or model. For an integration, [edit a paragraph in Node.js](docs/cli-and-api.md#edit-text-in-javascript) or [serve a versioned workspace](docs/cli-and-api.md#run-the-service-directly). The full Studio workflow below adds the browser editor, projects and agent jobs.
 
-The npm package includes the command line, JavaScript module and local service. Open the [repository README](https://github.com/mikeparcewski/wicked-interactive/blob/main/README.md) for the linked guides and brochure files. Use a checkout matching your version when running the examples.
+The npm package includes the command line, JavaScript module and local service. Open the [Interactive 0.18.0 guide index](https://github.com/mikeparcewski/wicked-interactive/blob/v0.18.0/README.md) for the linked guides and brochure files. Use a checkout matching your version when running the examples.
 
 ### Requirements
 
@@ -37,9 +37,9 @@ For a shared Mac, [turn on Crew sign in](https://github.com/mikeparcewski/wicked
 ### Make a first document
 
 1. Open a chat in Studio. Select the project and attach a source you can check, such as a short release note. Ask for a one page memo explaining the change to your team.
-2. Read the brief, included sources and agents on the proposal. Choose **Make it**. Open the resulting document and read the checks for that version.
+2. Read the brief, included sources and agents on the proposal. Choose **Create draft** (some proposals say **Make it**). Open the resulting document and read the checks for that version.
 3. Change one sentence by hand and save. Interactive records a new version without asking a model.
-4. Ask in chat to shorten **that memo**. Leave **Keep it** selected on the line you changed. Choose **Make the change**. A revision that loses the protected edit saves no version. Read the explanation on the card before trying again.
+4. Ask in chat to shorten **that memo**. If the proposal folds your edit under **Keeping your 1 edit**, expand it. Leave **Keep it** selected on the line you changed. Choose **Make the change**. A revision that loses the protected edit saves no version. Read the explanation on the card before trying again.
 5. Open the version list. Inspect an earlier version, then return to the working version to export it. To export an earlier version without restoring it, use the [export API](docs/cli-and-api.md#export-a-version).
 
 A deck made from the memo is a separate document. Compare it with the source. For a rewrite aimed at another audience, check the proposed words and speaker notes slide by slide before accepting.
