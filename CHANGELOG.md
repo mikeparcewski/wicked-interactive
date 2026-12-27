@@ -14,6 +14,7 @@ offers the export again with remote content. Before you upgrade, save open work 
 - Creating a document other than a demo accepts an optional `artifact_kind` (a lowercase editor identifier, validated on create) that is stored in the manifest and returned when listing documents, separate from the export style.
 
 ### Fixed
+- When another service starts the document service, the local folder picker answers only if that service allows it. Starting it yourself works as before.
 - A PDF export no longer contacts any host unless the request sets `"allow_remote": true`. By default, remote images, styles, fonts and scripts are missing from the PDF, and each one the export detects is listed in `dependencies.remote` with `blocked: true`. A document that relies on them needs local copies or `allow_remote`. The `export.generated` event reports how many were left out as `remote_blocked`, and the `--standalone` UI names them and offers to export again with remote content. A PDF export with `"offline": true` is now also refused when the page asks for a host while it is being printed.
 - The `--standalone` UI shows an item left out of a PDF by its host and file name only, never with a user name, password, folder, query or fragment. Data that is not a web address is shown by its kind.
 - Changing the theme of a document no longer fails when Chrome cannot take one of the check's screenshots at the first try. That one error is tried once more; if it happens again, the request answers 503 `theme_check_unavailable` and no version is made.

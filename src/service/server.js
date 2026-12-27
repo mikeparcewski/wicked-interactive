@@ -53,7 +53,7 @@ import {
   classifyRecorderError,
 } from "./recorder-preflight.js";
 import { listInstances } from "./instances.mjs";
-import { pidAlive, LOCK_NAME, normalizeOrigin, readStudioOrigin, recordStudioOrigin } from "./serve-bridge.mjs";
+import { pidAlive, LOCK_NAME, normalizeOrigin, readStudioOrigin, recordStudioOrigin, SPAWN_TOKEN_ENV } from "./serve-bridge.mjs";
 import { listenLoopback } from "./loopback.js";
 import { bindDocToProject, projectIdFor, resolveCrewApi, NO_CREW_API } from "./project.js";
 import { resolveLearnedTheme, learnedThemePath } from "./theme-source.js";
@@ -752,9 +752,13 @@ v.addEventListener('ended',()=>btn.classList.remove('gone'));
       .catch((e) => res.status(500).json({ error: e.message }));
   });
 
-  // Local filesystem browser for the path picker (localhost-only; dotfiles hidden).
+  // A managed service sees a local proxy even for a remote user. Only its parent
+  // can authorize the picker at launch. Preserve standalone local access.
+  const pickerAllowed = process.env[SPAWN_TOKEN_ENV] === undefined || process.env.WICKED_BRIDGE_LOCAL_PICKER === "1";
   app.get("/api/fs", (req, res) => {
-    if (!isLocalRequest(req)) return res.status(403).json({ error: "local only" });
+    if (!pickerAllowed || !isLocalRequest(req)) {
+      return res.status(403).json({ code: "local_only", error: "local only" });
+    }
     const home = homedir();
     const target = resolve((req.query?.path || "").toString().trim() || home);
     try {
