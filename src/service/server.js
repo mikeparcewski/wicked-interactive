@@ -1034,7 +1034,8 @@ export function createMultiServer({ root, frontendDir, standalone = standaloneDe
       try {
         const m = JSON.parse(readFileSync(v, "utf-8"));
         if (manifestRetired(m) && !includeRetired) continue;
-        const last = m.versions[m.versions.length - 1] || {};
+        // The current version's age: a side version is newer in the list but changes nothing of the document.
+        const last = m.versions.find((v) => v.version === m.head) || {};
         out.push({
           name, kind: m.kind || "doc", ...(m.style ? { style: m.style } : {}),
           ...(typeof m.artifact_kind === "string" && ARTIFACT_KIND.test(m.artifact_kind) ? { artifact_kind: m.artifact_kind } : {}),
@@ -1134,6 +1135,8 @@ export function createMultiServer({ root, frontendDir, standalone = standaloneDe
   top.get("/api/health", (_req, res) => res.json({
     ok: true, root, pid: process.pid, port: topServer?.port ?? null,
     plugin: PLUGIN, unknown_doc_refused: unknownDocRefused,
+    // What a landing may ask for, so a sender can tell this service from an older one that would ignore it.
+    landing: { if_moved: ["aside"] },
   }));
   // Crew projects for the creation wizard's picker (#162): docs must be project-bound to route
   // through the governed crew, and the ONLY place a browser user can bind is at creation. Proxied

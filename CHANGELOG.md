@@ -4,12 +4,20 @@ All notable changes to `wicked-interactive`. Versions follow [SemVer](https://se
 
 ## [Unreleased]
 
+### Added
+- A job's result no longer goes over a change made while the job ran, when Crew says which version the job started from (`expect_head` and `if_moved: "aside"` on `draft.completed` and `edit.completed`). It is saved as a version beside the current one, made from the older version, and marked `beside` in `versions.json`. The current version stays current, and a message on the document names both. "Make this the working version" (`POST /api/fork`) works with it as with any version.
+  `GET /api/health` says `landing.if_moved: ["aside"]`, so a sender can tell this service from an older one. Without the new fields, results land as before.
+
+### Fixed
+- A result that names its starting version no longer takes the number held by an edit that is still with an agent.
+
 ## [0.18.0] — 2026-12-28
 
 Minor: a PDF export leaves remote pictures, fonts and styles out by default. Studio 0.25.0 says what is missing and
 offers the export again with remote content. Before you upgrade, save open work and let document jobs finish.
 
 ### Added
+- Each new version of a document records the SHA-256 checksum of its HTML file in `versions.json` (`sha256`), so another program can tell whether that file has changed since. Versions made before this release have none.
 - A Wicked Labs style for demo videos, with its own artwork and fonts. `GET /api/demo/cut` lists the palettes this version supports (`supportedPalettes`). Clips imported with `sourceStyle: "wicked-labs"` keep their original dimensions when rendered without cards, an overlay or burned-in captions. Other cut renders use a 1920x1080 canvas.
 - Creating a document other than a demo accepts an optional `artifact_kind` (a lowercase editor identifier, validated on create) that is stored in the manifest and returned when listing documents, separate from the export style.
 

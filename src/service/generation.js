@@ -15,7 +15,7 @@ import { isDeckManifest } from "../core/deck.js";
 import { instrument } from "../core/instrument.js";
 import { themed } from "./theme-source.js";
 import { recordVersion, nextVersionNumber } from "../core/versions.js";
-import { atomicWrite, loadManifest, saveManifest } from "./fsstore.js";
+import { freeVersionNumber, atomicWrite, contentHash, loadManifest, saveManifest } from "./fsstore.js";
 
 /** Placeholder shown at v0 while the agent builds the real draft from the user's content. */
 export function generationPlaceholder(name, sourcePaths, brief = "") {
@@ -50,18 +50,21 @@ export function generationPlaceholder(name, sourcePaths, brief = "") {
  * Land the agent's generated draft (from a `wicked.interactive.draft.completed` event) as a follow-on
  * version. Instruments (fresh data-wids) and themes the draft, then records it write-once
  * (INV-4) with the current head as parent, and with the run that made it (`runId`, or null).
+ * `checked`: the sender named the head it worked from, so numbers held by edits under way are left to them.
+ * `besideOf` (a version) records it as a side version made from that version; the head stays.
  * @returns {Promise<{version:number, parent:number}>}
  */
-export async function applyGeneratedHtml(dir, html, opts = {}, { runId = null } = {}) {
+export async function applyGeneratedHtml(dir, html, opts = {}, { runId = null, checked = false, besideOf = null } = {}) {
   html = String(html ?? "");
   if (!html.trim()) throw new Error("generated draft missing html");
 
   let manifest = loadManifest(dir);
-  const parent = manifest.head;
-  const version = nextVersionNumber(manifest);
+  const beside = besideOf !== null;
+  const parent = beside ? besideOf : manifest.head;
+  const version = checked ? freeVersionNumber(dir, manifest) : nextVersionNumber(manifest);
   const prepared = themed(instrument(html, { slideIds: isDeckManifest(manifest) }).html, opts);
   atomicWrite(join(dir, `_v${version}.html`), prepared);
-  ({ manifest } = recordVersion(manifest, { version, parent, feedbackFile: opts.feedbackFile ?? null, kind: "generated", runId }));
+  ({ manifest } = recordVersion(manifest, { version, parent, feedbackFile: opts.feedbackFile ?? null, kind: "generated", runId, sha256: contentHash(prepared), beside }));
   saveManifest(dir, manifest);
   return { version, parent };
 }

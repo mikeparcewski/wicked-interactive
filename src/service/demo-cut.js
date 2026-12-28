@@ -6,7 +6,7 @@ import { isColor } from "../core/theme-grammar.js";
 import { instrument } from "../core/instrument.js";
 import { themeCss } from "../core/theme.js";
 import { nextVersionNumber, recordVersion, versionCreated } from "../core/versions.js";
-import { atomicWrite, loadManifest, saveManifest } from "./fsstore.js";
+import { atomicWrite, contentHash, loadManifest, saveManifest, readVersionHtml } from "./fsstore.js";
 import { highestVersionOnDisk } from "./workspace.js";
 import { effectiveTheme, skinFor, NEUTRAL_PALETTE } from "./video-skin.js";
 import { findFfmpeg, storyboard, RECORDINGS_DIR } from "./demo.js";
@@ -612,7 +612,7 @@ export async function renderCut(dir, cut, opts = {}) {
     if (first && !hadMarker) rmSync(join(dir, CUT_FILE), { force: true });
     throw e;
   }
-  const landed = recordVersion(manifest, { version, parent, kind: "demo" }).manifest;
+  const landed = recordVersion(manifest, { version, parent, kind: "demo", sha256: contentHash(readVersionHtml(dir, version)) }).manifest;
   if (typeof opts.requestId === "string") landed.versions.at(-1).request_id = opts.requestId;
   landed.versions.at(-1).render = { mp4: `_v${version}.mp4`, vtt: `_v${version}.vtt`, ass: `_v${version}.ass`,
     burnIn: cut.style.captions.burnIn && !labs && !capabilities.burnIn ? "unavailable" : burnIn,
