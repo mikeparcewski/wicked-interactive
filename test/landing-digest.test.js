@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { initWorkspace } from "../src/service/workspace.js";
 import { materializeDraft } from "../src/service/handlers.js";
@@ -17,7 +17,7 @@ async function land(payload, { file = DRAFT } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "wi-digest-"));
   try {
     initWorkspace(dir, "<h1>Before</h1>");
-    const htmlPath = join(dir, "..", `${dir.split("/").pop()}-draft.html`);
+    const htmlPath = join(dir, "..", `${basename(dir)}-draft.html`);
     writeFileSync(htmlPath, file);
     const state = () => ({ files: readdirSync(dir).sort(), manifest: readFileSync(join(dir, "versions.json"), "utf-8") });
     const before = state();
