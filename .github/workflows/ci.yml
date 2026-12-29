@@ -70,7 +70,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # Pull requests use the Intel macOS pool (hosted arm64 capacity drops PR jobs on this account);
+        # push to main keeps arm64 macos-latest, and releases keep their own os_matrix. Same steps either way.
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["macos-15-intel", "windows-latest"]') || fromJSON('["macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'

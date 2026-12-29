@@ -14,7 +14,7 @@ import { isDeckManifest } from "../core/deck.js";
 import { instrument } from "../core/instrument.js";
 import { themed } from "./theme-source.js";
 import { recordVersion, nextVersionNumber } from "../core/versions.js";
-import { atomicWrite, loadManifest, saveManifest, readVersionHtml } from "./fsstore.js";
+import { atomicWrite, contentHash, freeVersionNumber, loadManifest, saveManifest, readVersionHtml } from "./fsstore.js";
 
 export const REQUESTS_DIR = "requests";
 
@@ -43,9 +43,10 @@ const rootWid = (fragmentHtml) => {
  * version. The INV-2 gate (in regenerate) rejects any fragment that dropped a data-wid.
  * Result shape: { version (the parent), results: [{selector, fragment} | {selector, remove:true}] }.
  * `runId` is the run that made the edit (recorded on the new version), or null.
- * @returns {Promise<{version:number, parent:number, applied:string[], rejected:object[]}>}
+ * `checked`: see applyGeneratedHtml. `beside` records it as a side version (the head stays); when none of its changes fits the page, nothing is recorded.
+ * @returns {Promise<{version:number|null, parent:number, applied:string[], rejected:object[]}>}
  */
-export async function applyStructuralResults(dir, { version, results, runId = null }, opts = {}) {
+export async function applyStructuralResults(dir, { version, results, runId = null, checked = false, beside = false }, opts = {}) {
   const { parent, feedbackFile } = resolveEditBase(dir, version);
   const bySelector = new Map(results.map((r) => [r.selector, r.fragment]));
   const baseHtml = readVersionHtml(dir, parent);
@@ -62,6 +63,7 @@ export async function applyStructuralResults(dir, { version, results, runId = nu
   };
 
   const { html: regenerated, applied, rejected } = await regenerate(baseHtml, feedback, { llm });
+  if (beside && applied.length === 0) return { version: null, parent, applied, rejected };
   // Re-instrument so any new h2/p/li in the structural fragment pick up a data-wid.
   // Without this, new content from the agent stays unclickable in the editor — INV-1
   // still preserves existing wids, INV-2 already passed inside regenerate, so this is
@@ -71,9 +73,9 @@ export async function applyStructuralResults(dir, { version, results, runId = nu
   let manifest = loadManifest(dir);
   const html = themed(instrument(regenerated, { slideIds: isDeckManifest(manifest) }).html, opts);
 
-  const newVersion = nextVersionNumber(manifest);
+  const newVersion = checked ? freeVersionNumber(dir, manifest, opts.feedbackFile ?? feedbackFile) : nextVersionNumber(manifest);
   atomicWrite(join(dir, `_v${newVersion}.html`), html);
-  ({ manifest } = recordVersion(manifest, { version: newVersion, parent, feedbackFile: opts.feedbackFile ?? feedbackFile ?? null, kind: "structural", runId }));
+  ({ manifest } = recordVersion(manifest, { version: newVersion, parent, feedbackFile: opts.feedbackFile ?? feedbackFile ?? null, kind: "structural", runId, sha256: contentHash(html), beside }));
   saveManifest(dir, manifest);
   return { version: newVersion, parent, applied, rejected };
 }

@@ -31,6 +31,21 @@
       "maxLength": 200,
       "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
       "description": "ADDITIVE (DES-CHAT-ARTIFACTS-001 \u00a76.2): the run that made the edit, recorded on the version it lands and on version.created. Absent or null: no run."
+    },
+    "expect_head": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "ADDITIVE: the document's version when the job started. `version` stays the base the edit was made on. A moved head: see if_moved. Absent or null: lands as before."
+    },
+    "if_moved": {
+      "enum": [
+        "aside",
+        null
+      ],
+      "description": "ADDITIVE, needs expect_head and run_id: on a moved head the result is saved as a side version, the head stays, and a status.posted with code saved_beside names both versions. Absent or null: nothing lands and draft.conflict is emitted."
     }
   },
   "additionalProperties": true

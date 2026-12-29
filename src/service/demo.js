@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 import { instrument } from "../core/instrument.js";
 import { themed } from "./theme-source.js";
 import { recordVersion, nextVersionNumber } from "../core/versions.js";
-import { atomicWrite, loadManifest, saveManifest } from "./fsstore.js";
+import { atomicWrite, contentHash, loadManifest, saveManifest } from "./fsstore.js";
 import { RecorderError, RECORDER_ERROR_CODES, recorderBrowserOverride } from "./recorder-preflight.js";
 import { fetchSkin, NEUTRAL_PALETTE } from "./video-skin.js";
 
@@ -450,7 +450,7 @@ export async function recordDemo(dir, opts = {}) {
   const parent = m.head;
   const prepared = themed(instrument(html).html, opts);
   atomicWrite(join(dir, `_v${version}.html`), prepared);
-  ({ manifest: m } = recordVersion(m, { version, parent, feedbackFile: null, kind: "demo" }));
+  ({ manifest: m } = recordVersion(m, { version, parent, feedbackFile: null, kind: "demo", sha256: contentHash(prepared) }));
   saveManifest(dir, m);
 
   opts.emit?.("HTML_UPDATED", {

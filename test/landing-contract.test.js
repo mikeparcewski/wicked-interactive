@@ -349,3 +349,27 @@ test("the head check runs on the doc FIFO: a hand edit queued ahead of the draft
     assert.deepEqual(ofType(events, VC).map((p) => p.kind), ["deterministic"], "only the hand edit landed");
   } finally { await done(); }
 });
+
+// ── The version vouches for its own bytes ─────────────────────────────────────────────────────
+
+test("every way to land a version records the sha256 of the exact file it wrote; an older entry keeps none", async () => {
+  const dir = ws();
+  const ctx = spyCtx();
+  const { createHash } = await import("node:crypto");
+  const { forkVersion, rethemeHead } = await import("../src/service/workspace.js");
+  try {
+    await materializeDraft(dir, { html: DRAFT, run_id: "run-1" }, ctx);
+    await handEdit(dir, ctx);
+    const wid = /data-wid="([^"]+)"/.exec(readFileSync(join(dir, `_v${loadManifest(dir).head}.html`), "utf-8"))[1];
+    await materializeEdit(dir, { version: loadManifest(dir).head, results: [{ selector: wid, remove: true }], run_id: "run-2" }, ctx);
+    forkVersion(dir, 1);
+    rethemeHead(dir, TOKENS, { runId: "run-3" });
+    const m = loadManifest(dir);
+    assert.deepEqual([...new Set(m.versions.slice(1).map((v) => v.kind))].sort(), ["deterministic", "fork", "generated", "structural", "theme"]);
+    for (const v of m.versions.slice(1)) {
+      assert.match(v.sha256, /^[0-9a-f]{64}$/);
+      assert.equal(v.sha256, createHash("sha256").update(readFileSync(join(dir, v.html_file))).digest("hex"), `v${v.version}`);
+    }
+    assert.ok(!Object.hasOwn(m.versions[0], "sha256"), "nothing is claimed for an entry that has none");
+  } finally { cleanup(dir); }
+});

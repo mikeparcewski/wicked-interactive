@@ -53,7 +53,7 @@ import {
   classifyRecorderError,
 } from "./recorder-preflight.js";
 import { listInstances } from "./instances.mjs";
-import { pidAlive, LOCK_NAME, normalizeOrigin, readStudioOrigin, recordStudioOrigin } from "./serve-bridge.mjs";
+import { pidAlive, LOCK_NAME, normalizeOrigin, readStudioOrigin, recordStudioOrigin, SPAWN_TOKEN_ENV } from "./serve-bridge.mjs";
 import { listenLoopback } from "./loopback.js";
 import { bindDocToProject, projectIdFor, resolveCrewApi, NO_CREW_API } from "./project.js";
 import { resolveLearnedTheme, learnedThemePath } from "./theme-source.js";
@@ -752,9 +752,13 @@ v.addEventListener('ended',()=>btn.classList.remove('gone'));
       .catch((e) => res.status(500).json({ error: e.message }));
   });
 
-  // Local filesystem browser for the path picker (localhost-only; dotfiles hidden).
+  // A managed service sees a local proxy even for a remote user. Only its parent
+  // can authorize the picker at launch. Preserve standalone local access.
+  const pickerAllowed = process.env[SPAWN_TOKEN_ENV] === undefined || process.env.WICKED_BRIDGE_LOCAL_PICKER === "1";
   app.get("/api/fs", (req, res) => {
-    if (!isLocalRequest(req)) return res.status(403).json({ error: "local only" });
+    if (!pickerAllowed || !isLocalRequest(req)) {
+      return res.status(403).json({ code: "local_only", error: "local only" });
+    }
     const home = homedir();
     const target = resolve((req.query?.path || "").toString().trim() || home);
     try {
@@ -1030,7 +1034,8 @@ export function createMultiServer({ root, frontendDir, standalone = standaloneDe
       try {
         const m = JSON.parse(readFileSync(v, "utf-8"));
         if (manifestRetired(m) && !includeRetired) continue;
-        const last = m.versions[m.versions.length - 1] || {};
+        // The current version's age: a side version is newer in the list but changes nothing of the document.
+        const last = m.versions.find((v) => v.version === m.head) || {};
         out.push({
           name, kind: m.kind || "doc", ...(m.style ? { style: m.style } : {}),
           ...(typeof m.artifact_kind === "string" && ARTIFACT_KIND.test(m.artifact_kind) ? { artifact_kind: m.artifact_kind } : {}),
@@ -1130,6 +1135,8 @@ export function createMultiServer({ root, frontendDir, standalone = standaloneDe
   top.get("/api/health", (_req, res) => res.json({
     ok: true, root, pid: process.pid, port: topServer?.port ?? null,
     plugin: PLUGIN, unknown_doc_refused: unknownDocRefused,
+    // What a landing may ask for, so a sender can tell this service from an older one that would ignore it.
+    landing: { if_moved: ["aside"] },
   }));
   // Crew projects for the creation wizard's picker (#162): docs must be project-bound to route
   // through the governed crew, and the ONLY place a browser user can bind is at creation. Proxied

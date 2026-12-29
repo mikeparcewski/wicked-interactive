@@ -11,14 +11,15 @@
 // structural edits are delegated to the supervising agent (ADR-0010).
 
 import { mkdirSync, readdirSync, copyFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { instrument } from "../core/instrument.js";
 import { DECK_STYLES, isDeckManifest } from "../core/deck.js";
 import { parseFeedback, serializeFeedback } from "../core/feedback-schema.js";
 import { regenerate } from "../core/regenerate.js";
 import { initManifest, recordVersion, getVersion, nextVersionNumber } from "../core/versions.js";
-import { atomicWrite, loadManifest, saveManifest, readVersionHtml } from "./fsstore.js";
+import { atomicWrite, contentHash, loadManifest, saveManifest, readVersionHtml } from "./fsstore.js";
+
+export { contentHash };
 import { splitItems, extractFragment } from "./structural.js";
 import { themed } from "./theme-source.js";
 
@@ -130,18 +131,13 @@ export async function applyFeedbackItems(dir, { version, parent, items }, opts =
     };
   }
   atomicWrite(join(dir, `_v${version}.html`), html);
-  ({ manifest } = recordVersion(manifest, { version, parent, feedbackFile: feedback_file, kind: "deterministic" }));
+  ({ manifest } = recordVersion(manifest, { version, parent, feedbackFile: feedback_file, kind: "deterministic", sha256: contentHash(html) }));
   saveManifest(dir, manifest);
   return {
     version, html_file: `_v${version}.html`, applied, rejected, stale,
     structural_items: fragmentsFrom(html),
     landed: true, unchanged: false, base_version: parent, feedback_file,
   };
-}
-
-/** sha-256 of the prepared bytes — the "did the content change" test (F-RECON-005). */
-export function contentHash(html) {
-  return createHash("sha256").update(String(html)).digest("hex");
 }
 
 /**
@@ -155,7 +151,7 @@ export function forkVersion(dir, from) {
   if (getVersion(manifest, from) == null) throw new Error(`fork: v${from} does not exist`);
   const version = Math.max(nextVersionNumber(manifest), highestVersionOnDisk(dir) + 1);
   copyFileSync(join(dir, `_v${from}.html`), join(dir, `_v${version}.html`));
-  ({ manifest } = recordVersion(manifest, { version, parent: from, feedbackFile: null, kind: "fork" }));
+  ({ manifest } = recordVersion(manifest, { version, parent: from, feedbackFile: null, kind: "fork", sha256: contentHash(readVersionHtml(dir, version)) }));
   saveManifest(dir, manifest);
   return { version, parent: from };
 }
@@ -189,7 +185,7 @@ export function rethemeHead(dir, tokens, { runId = null, plan = null } = {}) {
   if (unchanged) return { version: null, parent, unchanged: true };
   const version = Math.max(nextVersionNumber(manifest), highestVersionOnDisk(dir) + 1);
   atomicWrite(join(dir, `_v${version}.html`), html);
-  ({ manifest } = recordVersion(manifest, { version, parent, feedbackFile: null, kind: "theme", runId }));
+  ({ manifest } = recordVersion(manifest, { version, parent, feedbackFile: null, kind: "theme", runId, sha256: contentHash(html) }));
   saveManifest(dir, manifest);
   return { version, parent, unchanged: false };
 }

@@ -12,12 +12,13 @@
 // State plane unchanged: every version still lands write-once through instrument + theme +
 // the INV-2 gate exactly as before. Only the trigger (an event, not a watched file) is new.
 
+import { createHash } from "node:crypto";
 import { readFileSync, existsSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as cheerio from "cheerio";
 import { instrument } from "../core/instrument.js";
 import { writeFeedback, applyFeedbackItems, loadManifest, readVersionHtml } from "./workspace.js";
-import { versionCreated, readRunId, readExpectHead } from "../core/versions.js";
+import { getVersion, versionCreated, readRunId, readExpectHead, readIfMoved, readHtmlSha256 } from "../core/versions.js";
 import { applyDeckOp, DECK_OPS, isDeckManifest, isSafeSlideId } from "../core/deck.js";
 import { applyStructuralResults, REQUESTS_DIR } from "./structural.js";
 import { applyGeneratedHtml } from "./generation.js";
@@ -162,10 +163,11 @@ export async function materializeDeckOp(dir, { expect_head: expectHead, op, auth
  * the bus does not retry a deterministic refusal. The announce is awaited: if it can't be published
  * the command fails and is retried, and the retry refuses (and announces) again.
  */
-async function refuseLanding(ctx, type, problem, code = "invalid_landing") {
+async function refuseLanding(ctx, type, problem, code = "invalid_landing", runId = null) {
   await ctx.emit("wicked.interactive.status.posted", {
     state: "error", code, retryable: false,
     message: `The ${type} was not landed: ${problem}. Nothing was changed.`,
+    ...(runId !== null ? { run_id: runId } : {}),
   });
   return { refused: problem };
 }
@@ -174,17 +176,80 @@ async function refuseLanding(ctx, type, problem, code = "invalid_landing") {
 const refuseCut = (ctx, type) => refuseLanding(ctx, type, "this document is a demo cut", "cut_document");
 
 /**
+ * Where a job's result belongs, decided on the doc FIFO, so a version queued ahead of it is seen:
+ *   { land: true }     the head is still the one the job was made against, or the sender names none
+ *   { replayed: v }    this run's result is already in the list (the bus sent the command again)
+ *   { beside: head }   the head moved and the sender asked for a side version
+ *   { conflict: head } the head moved
+ * `isResult` tells an entry this very result made, by what the command says and never by what lies on disk now.
+ */
+function placeOf(dir, { runId, expectHead, aside, isResult }) {
+  if (expectHead === null) return { land: true };
+  const manifest = loadManifest(dir);
+  const mine = runId === null ? undefined : manifest.versions.find((v) => v.run_id === runId && isResult(v));
+  if (mine) return { replayed: mine };
+  if (manifest.head === expectHead) return { land: true };
+  if (!aside) return { conflict: manifest.head };
+  if (getVersion(manifest, expectHead) === null) return { problem: `version ${expectHead} is not in this document` };
+  return { beside: manifest.head };
+}
+
+/** Says on the doc thread that a result was saved beside the head. Never version.created: that one means "this is current now". */
+async function announceBeside(ctx, type, entry, madeFrom) {
+  await ctx.emit("wicked.interactive.status.posted", {
+    state: "complete", code: "saved_beside", version: entry.version, beside: entry.beside, parent: entry.parent, run_id: entry.run_id,
+    message: `Your document changed while this job ran, so its result was not put over the current version ${entry.beside}. `
+      + `It is saved beside it as version ${entry.version}, made from version ${madeFrom}. Open Versions to look at it or make it the working version.`
+      + (type === "edit" ? ` Version ${entry.version} is the older page with this edit; the newer change is not in it.` : ""),
+  });
+  return { version: entry.version, parent: entry.parent, beside: entry.beside };
+}
+
+/** The outcomes that write nothing. All awaited: one that can't be published fails the command for the bus to retry. */
+async function settleUnlanded(ctx, type, place, { runId, expectHead }) {
+  if (place.replayed && Number.isInteger(place.replayed.beside)) {
+    return { ...(await announceBeside(ctx, type, place.replayed, place.replayed.parent)), replayed: true };
+  }
+  if (place.replayed) {
+    const { version, parent, kind } = place.replayed;
+    await ctx.emit("wicked.interactive.version.created", versionCreated({ version, parent, kind, runId }));
+    return { version, parent, replayed: true };
+  }
+  if (place.problem) return refuseLanding(ctx, type, place.problem, "invalid_landing", runId);
+  await ctx.emit("wicked.interactive.draft.conflict", { run_id: runId, expect_head: expectHead, actual_head: place.conflict });
+  return { conflict: true, expect_head: expectHead, actual_head: place.conflict };
+}
+
+/**
  * Agent structural results → follow-on version (INV-2 gate). An optional `run_id` (the run that
  * made the edit) is recorded on the version and announced on version.created.
+ *
+ * `expect_head` / `if_moved` (optional): the rule of a draft (materializeDraft). `version` stays the
+ * base the edit was made on, so a side version is that page with the edit. Without them, an edit
+ * lands as before.
  */
 export async function materializeEdit(dir, payload, ctx) {
   const { version, results } = payload;
   if (isCut(dir)) return refuseCut(ctx, "edit");
   const run = readRunId(payload.run_id);
   if (run.problem) return refuseLanding(ctx, "edit", run.problem);
-  const out = await applyStructuralResults(dir, { version, results, runId: run.runId }, themeOpts(ctx, dir));
+  const { runId } = run;
+  const expect = readExpectHead(payload.expect_head);
+  if (expect.problem) return refuseLanding(ctx, "edit", expect.problem, "invalid_landing", runId);
+  const { expectHead } = expect;
+  const moved = readIfMoved(payload.if_moved, { expectHead, runId });
+  if (moved.problem) return refuseLanding(ctx, "edit", moved.problem, "invalid_landing", runId);
+  // An edit is known by its order: made on version `version`, or answering `_v{version}.md` where the order alone held
+  // that number. (Once it landed under it, `_v{version}.html` is the edit itself and no longer its base.)
+  const isResult = (v) => v.kind === "structural" && (v.parent === version || v.feedback_file === `_v${version}.md`);
+  const place = placeOf(dir, { runId, expectHead, aside: moved.aside, isResult });
+  const beside = place.beside !== undefined;
+  if (!place.land && !beside) return settleUnlanded(ctx, "edit", place, { runId, expectHead });
+  const out = await applyStructuralResults(dir, { version, results, runId, checked: expectHead !== null, beside }, themeOpts(ctx, dir));
+  if (out.version === null) return refuseLanding(ctx, "edit", "none of its changes fits the page it was made from", "edit_not_applied", runId);
+  if (beside) return { ...out, ...(await announceBeside(ctx, "edit", getVersion(loadManifest(dir), out.version), out.parent)) };
   ctx.emit("wicked.interactive.version.created", versionCreated({
-    version: out.version, parent: out.parent, kind: "structural", runId: run.runId,
+    version: out.version, parent: out.parent, kind: "structural", runId,
   }));
   return out;
 }
@@ -202,7 +267,14 @@ export async function materializeEdit(dir, payload, ctx) {
  *     landing it made, not a conflict: its version.created is announced again.
  *   The conflict and the re-announce are the command's only outcome, so both are awaited: one that
  *   can't be published fails the command for the bus to retry, and the retry decides the same way.
+ *   • `if_moved: "aside"` — on a moved head, save the result instead as a SIDE version: a normal entry whose parent is
+ *     `expect_head`, while the head stays. No version.created; one `status.posted {code: "saved_beside"}` names both
+ *     versions. Sent again, the same run makes no second version.
  * Without them, a draft lands exactly as before I1 (on the current head, `run_id: null`).
+ *
+ * `html_sha256` (optional): the SHA-256 of the bytes the sender checked. The file at `html_path` is
+ * read once, and those same bytes are compared and landed. Other bytes land nothing: one typed error
+ * (`code: "draft_bytes_changed"`) that names the run. Without it, a draft lands as before.
  */
 export async function materializeDraft(dir, payload, ctx) {
   if (isCut(dir)) return refuseCut(ctx, "draft");
@@ -210,28 +282,26 @@ export async function materializeDraft(dir, payload, ctx) {
   if (run.problem) return refuseLanding(ctx, "draft", run.problem);
   const expect = readExpectHead(payload.expect_head);
   if (expect.problem) return refuseLanding(ctx, "draft", expect.problem);
+  const digest = readHtmlSha256(payload.html_sha256);
+  if (digest.problem) return refuseLanding(ctx, "draft", digest.problem, "invalid_landing", run.runId);
   const { runId } = run;
   const { expectHead } = expect;
-  if (expectHead !== null) {
-    const manifest = loadManifest(dir);
-    if (manifest.head !== expectHead) {
-      const landed = runId === null ? null
-        : manifest.versions.find((v) => v.run_id === runId && v.parent === expectHead && v.kind === "generated");
-      if (landed) {
-        await ctx.emit("wicked.interactive.version.created", versionCreated({
-          version: landed.version, parent: landed.parent, kind: "generated", runId,
-        }));
-        return { version: landed.version, parent: landed.parent, replayed: true };
-      }
-      await ctx.emit("wicked.interactive.draft.conflict", { run_id: runId, expect_head: expectHead, actual_head: manifest.head });
-      return { conflict: true, expect_head: expectHead, actual_head: manifest.head };
-    }
-  }
+  const moved = readIfMoved(payload.if_moved, { expectHead, runId });
+  if (moved.problem) return refuseLanding(ctx, "draft", moved.problem, "invalid_landing", runId);
+  const place = placeOf(dir, { runId, expectHead, aside: moved.aside, isResult: (v) => v.kind === "generated" && v.parent === expectHead });
+  const beside = place.beside !== undefined;
+  if (!place.land && !beside) return settleUnlanded(ctx, "draft", place, { runId, expectHead });
   let html = payload.html;
+  let bytes = null;
   if ((html == null || html === "") && payload.html_path) {
-    html = readFileSync(resolve(payload.html_path), "utf-8");
+    bytes = readFileSync(resolve(payload.html_path));
+    html = bytes.toString("utf-8");
   }
-  const out = await applyGeneratedHtml(dir, html, themeOpts(ctx, dir), { runId });
+  if (digest.sha256 !== null && createHash("sha256").update(bytes ?? String(html ?? "")).digest("hex") !== digest.sha256) {
+    return refuseLanding(ctx, "draft", "its file is not the one that was checked", "draft_bytes_changed", runId);
+  }
+  const out = await applyGeneratedHtml(dir, html, themeOpts(ctx, dir), { runId, checked: expectHead !== null, besideOf: beside ? expectHead : null });
+  if (beside) return announceBeside(ctx, "draft", getVersion(loadManifest(dir), out.version), expectHead);
   ctx.emit("wicked.interactive.version.created", versionCreated({
     version: out.version, parent: out.parent, kind: "generated", runId,
   }));
